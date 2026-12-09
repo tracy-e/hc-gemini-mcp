@@ -1,0 +1,5 @@
+node_modules/
+.run/
+.test/
+allowed-templates.json
+/launch

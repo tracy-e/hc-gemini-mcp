@@ -1,0 +1,39 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [macos-15, ubuntu-latest]
+        node: [22, 24]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - name: Install Herdr Core
+        env:
+          HC_VERSION: 0.1.23
+        run: |
+          curl -fsSLo "$RUNNER_TEMP/install-hc.sh" https://releases.herdr.dev/core/install.sh
+          sh "$RUNNER_TEMP/install-hc.sh"
+          printf '%s\n' "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - run: npm ci
+      - run: npm test
+      - name: Smoke test the npm package
+        run: |
+          archive=$(npm pack --pack-destination "$RUNNER_TEMP" --ignore-scripts --silent)
+          npm install --global --prefix "$RUNNER_TEMP/prefix" "$RUNNER_TEMP/$archive"
+          "$RUNNER_TEMP/prefix/bin/hc-gemini-mcp" --version
