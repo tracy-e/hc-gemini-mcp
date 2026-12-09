@@ -11,6 +11,8 @@ npm install -g hc-gemini-mcp
 hc-gemini-mcp --setup
 ```
 
+The [GitHub release](https://github.com/tracy-e/hc-gemini-mcp/releases/latest) also provides a tarball you can download and install with `npm install -g ./hc-gemini-mcp-0.1.0.tgz`.
+
 1. In Gemini for macOS, open the MCP server connection dialog and choose **Local MCP**.
 2. Set **Name** to `Herdr` and **Description** to `Work with Herdr Core and Herdr App`.
 3. For **Command**, paste the absolute launcher path printed by `hc-gemini-mcp --setup`. Save the connection.
