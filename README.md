@@ -11,7 +11,7 @@ npm install -g hc-gemini-mcp
 hc-gemini-mcp --setup
 ```
 
-The [GitHub release](https://github.com/tracy-e/hc-gemini-mcp/releases/latest) also provides a tarball you can download and install with `npm install -g ./hc-gemini-mcp-0.1.1.tgz`.
+You can also download the `.tgz` asset from the [latest GitHub release](https://github.com/tracy-e/hc-gemini-mcp/releases/latest) and pass its path to `npm install -g`.
 
 1. In Gemini for macOS, open the MCP server connection dialog and choose **Local MCP**.
 2. Set **Name** to `Herdr` and **Description** to `Work with Herdr Core and Herdr App`.
@@ -22,7 +22,9 @@ Setup writes the launcher to `~/.local/bin/hc-gemini-mcp-gemini`, inside a direc
 
 ### Gemini sandbox settings
 
-Gemini's sandbox applies to the launcher, Node.js, the installed package, and both Herdr commands. If the server or a tool reports `Operation not permitted`, use **Customize Sandbox** to grant access to the executable and data it needs. A typical Herdr App install uses `~/Applications/Herdr.app` and `~/.config/herdr-app`. Herdr Core also reads `~/.config/herdr-core` for settings and templates. If you choose **Full Access**, it applies to this connection and lets it use the same paths as Herdr in your terminal.
+Gemini's sandbox applies to the launcher, Node.js, the installed package, and both Herdr commands. If `herdr_app_list` reports `spawn EPERM` or `Operation not permitted`, open the connection's **Sandbox settings**, select **Customize Sandbox**, and click **Add Folder**. Select the folder that contains `Herdr.app`. For a per-user installation, press Shift-Command-G in the picker and enter `~/Applications`. For a system-wide installation, select `/Applications`. Save the connection and retry `herdr_app_list`.
+
+If the error points to Herdr's configuration or socket, add the path reported by the tool. The default Herdr App and Core configuration directories are `~/.config/herdr-app` and `~/.config/herdr-core`. **Full Access** grants this connection access to all folders on your Mac.
 
 ## What Gemini can do
 

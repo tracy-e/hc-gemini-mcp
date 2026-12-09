@@ -15,6 +15,8 @@ HC_GEMINI_LAUNCHER_DIR="$PWD/.test/package" \
 
 The integration test connects over MCP using a launcher with a minimal `PATH`, compares the manual to `hc --skill`, writes and reads a fixture file, and checks terminal operations in a separate Core. The packed install should report the version in `package.json`.
 
-To verify the desktop connection under Gemini's default sandbox, install into your regular npm prefix and run `hc-gemini-mcp --setup` with its default launcher location. Add the printed launcher as a temporary **Local MCP** connection in Gemini. Ask it to call `herdr_skill` and `herdr_app_list`. Check that the tool response starts with the `hc` manual and that the space and tab IDs agree with `herdr-app ls`. Ask it to call `herdr_hc` with `["ls", "--help"]` and check for exit code `0` and the command help. If Gemini reports a sandbox error, check the connection's allowed paths for the reported executable or data.
+To verify the desktop connection, install into your regular npm prefix and run `hc-gemini-mcp --setup` with its default launcher location. Add the printed launcher as a temporary **Local MCP** connection in Gemini. In a new chat, ask Gemini to call `herdr_skill` and check that the response matches `hc --skill`. Ask it to call `herdr_hc` with `["ls", "--help"]` and check for exit code `0` and the command help.
+
+Call `herdr_app_list` and compare the space and tab IDs with `herdr-app ls`. If the App tool reports `spawn EPERM`, follow the [Gemini sandbox settings](README.md#gemini-sandbox-settings) instructions and retry.
 
 Remove the temporary connection from Gemini and move the `.test/package` directory to Trash when you finish.
