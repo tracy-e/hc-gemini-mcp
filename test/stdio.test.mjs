@@ -37,6 +37,7 @@ fi
     HC_GEMINI_CWD: runtime,
     HC_GEMINI_CONFIG: config,
     HC_GEMINI_APP: appFixture,
+    HC_GEMINI_LAUNCHER_DIR: join(runtime, 'launcher dir'),
   };
   await mkdir(isolatedEnv.XDG_RUNTIME_DIR, { mode: 0o700 });
   const hc = async (...args) => (await run('hc', args, { env: isolatedEnv, timeout: 12_000 })).stdout;

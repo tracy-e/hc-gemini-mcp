@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 import { access, mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
 import { constants } from 'node:fs';
-import { join } from 'node:path';
+import { homedir } from 'node:os';
+import { isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { app, configHome, env, requireCore, selectedEnvironment } from './local.mjs';
+import { app, env, requireCore, selectedEnvironment } from './local.mjs';
 import manifest from './package.json' with { type: 'json' };
 
 const usage = `Usage: hc-gemini-mcp [--setup | --help | --version]
@@ -31,9 +32,11 @@ async function setup() {
     `exec ${quote(process.execPath)} ${quote(entryPoint)} "$@"`,
   ];
 
-  await mkdir(configHome, { recursive: true, mode: 0o700 });
-  const launcher = join(configHome, 'gemini-launcher');
-  const staging = await mkdtemp(join(configHome, '.launcher-'));
+  const launcherDir = env.HC_GEMINI_LAUNCHER_DIR || join(homedir(), '.local', 'bin');
+  if (!isAbsolute(launcherDir)) throw new Error('HC_GEMINI_LAUNCHER_DIR must be an absolute path.');
+  await mkdir(launcherDir, { recursive: true, mode: 0o700 });
+  const launcher = join(launcherDir, 'hc-gemini-mcp-gemini');
+  const staging = await mkdtemp(join(launcherDir, '.hc-gemini-mcp-'));
   try {
     const path = join(staging, 'launcher');
     await writeFile(path, `${lines.join('\n')}\n`, { mode: 0o700, flag: 'wx' });

@@ -11,14 +11,18 @@ npm install -g hc-gemini-mcp
 hc-gemini-mcp --setup
 ```
 
-The [GitHub release](https://github.com/tracy-e/hc-gemini-mcp/releases/latest) also provides a tarball you can download and install with `npm install -g ./hc-gemini-mcp-0.1.0.tgz`.
+The [GitHub release](https://github.com/tracy-e/hc-gemini-mcp/releases/latest) also provides a tarball you can download and install with `npm install -g ./hc-gemini-mcp-0.1.1.tgz`.
 
 1. In Gemini for macOS, open the MCP server connection dialog and choose **Local MCP**.
 2. Set **Name** to `Herdr` and **Description** to `Work with Herdr Core and Herdr App`.
 3. For **Command**, paste the absolute launcher path printed by `hc-gemini-mcp --setup`. Save the connection.
 4. Start a chat and ask `@Herdr` to read the `hc` manual and list the open Herdr spaces and tabs.
 
-The launcher starts the installed server over standard input and output. It records the Node.js and Herdr executable paths so it can launch from the desktop with a minimal `PATH`. Run `hc-gemini-mcp --setup` again after changing your Node.js installation or Herdr environment, then reconnect in Gemini. Other local MCP clients can run `hc-gemini-mcp` without arguments over stdio.
+Setup writes the launcher to `~/.local/bin/hc-gemini-mcp-gemini`, inside a directory allowed by Gemini's default local MCP sandbox. The launcher records the Node.js and Herdr executable paths so it can start from the desktop with a minimal `PATH`. Run `hc-gemini-mcp --setup` again after changing your Node.js installation or Herdr environment, then reconnect in Gemini. Other local MCP clients can run `hc-gemini-mcp` without arguments over stdio.
+
+### Gemini sandbox settings
+
+Gemini's sandbox applies to the launcher, Node.js, the installed package, and both Herdr commands. If the server or a tool reports `Operation not permitted`, use **Customize Sandbox** to grant access to the executable and data it needs. A typical Herdr App install uses `~/Applications/Herdr.app` and `~/.config/herdr-app`. Herdr Core also reads `~/.config/herdr-core` for settings and templates. If you choose **Full Access**, it applies to this connection and lets it use the same paths as Herdr in your terminal.
 
 ## What Gemini can do
 

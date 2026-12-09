@@ -9,12 +9,12 @@ mkdir -p .test/package
 archive=$(npm pack --pack-destination .test/package --ignore-scripts --silent)
 npm install --global --prefix .test/package/prefix ".test/package/$archive"
 .test/package/prefix/bin/hc-gemini-mcp --version
-XDG_CONFIG_HOME="$PWD/.test/package/config" HERDR_APP_HOME="${HERDR_APP_HOME:-$HOME/.config/herdr-app}" \
+HC_GEMINI_LAUNCHER_DIR="$PWD/.test/package" \
   .test/package/prefix/bin/hc-gemini-mcp --setup
 ```
 
 The integration test connects over MCP using a launcher with a minimal `PATH`, compares the manual to `hc --skill`, writes and reads a fixture file, and checks terminal operations in a separate Core. The packed install should report the version in `package.json`.
 
-To verify the desktop connection, add the printed launcher as a temporary **Local MCP** connection in Gemini. Ask it to call `herdr_skill` and `herdr_app_list`. Check that the tool response starts with the `hc` manual and that the space and tab IDs agree with `herdr-app ls`. Ask it to call `herdr_hc` with `["ls", "--help"]` and check for exit code `0` and the command help.
+To verify the desktop connection under Gemini's default sandbox, install into your regular npm prefix and run `hc-gemini-mcp --setup` with its default launcher location. Add the printed launcher as a temporary **Local MCP** connection in Gemini. Ask it to call `herdr_skill` and `herdr_app_list`. Check that the tool response starts with the `hc` manual and that the space and tab IDs agree with `herdr-app ls`. Ask it to call `herdr_hc` with `["ls", "--help"]` and check for exit code `0` and the command help. If Gemini reports a sandbox error, check the connection's allowed paths for the reported executable or data.
 
 Remove the temporary connection from Gemini and move the `.test/package` directory to Trash when you finish.
