@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
@@ -45,6 +46,18 @@ fi
   const hc = async (...args) => (await run('hc', args, { env: isolatedEnv, timeout: 12_000 })).stdout;
   const { stdout } = await run(process.execPath, [entryPoint, '--setup'], { env: isolatedEnv });
   const launch = stdout.trimEnd();
+  const requests = [];
+  const window = createServer({ allowHalfOpen: true }, socket => {
+    let line = '';
+    socket.setEncoding('utf8').on('data', chunk => {
+      line += chunk;
+      if (!line.includes('\n')) return;
+      const request = JSON.parse(line);
+      requests.push(request);
+      const reply = ({ ls: { spaces: [] }, status: { layout: 'ready' }, do: { terminal: 't9' } })[Object.keys(request)[0]];
+      socket.end(`${JSON.stringify(reply)}\n`);
+    });
+  });
   const client = new Client({ name: 'local-stdio-check', version: '0.1.0' });
   const transport = new StdioClientTransport({ command: launch, cwd: project, env: {
     HOME: process.env.HOME,
@@ -59,6 +72,12 @@ fi
     return result.structuredContent;
   };
   try {
+    await mkdir(isolatedEnv.HERDR_APP_HOME);
+    await new Promise((resolve, reject) => {
+      window.once('error', reject);
+      window.listen(join(isolatedEnv.HERDR_APP_HOME, 'herdr-app.sock'), resolve);
+    });
+    await chmod(appFixture, 0o600);
     await client.connect(transport);
     assert.equal(client.getServerVersion().name, 'herdr-local');
     const { tools } = await client.listTools();
@@ -71,6 +90,11 @@ fi
     assert.equal((await client.readResource({ uri: manualUri })).contents[0].text, skill);
     assert((await ok('herdr_app_commands', { prefix: 'tab.' })).commands.some(c => c.name === 'tab.new'));
     assert.deepEqual(await ok('herdr_app_list'), { spaces: [] });
+    assert.deepEqual(await ok('herdr_app_status'), { layout: 'ready' });
+    assert.deepEqual(await ok('herdr_app_do', {
+      command: 'tab.new', args_json: '{"name":"probe"}',
+    }), { result: { terminal: 't9' } });
+    assert.deepEqual(requests, [{ ls: true }, { status: true }, { do: 'tab.new', args: { name: 'probe' } }]);
     const workingDirectory = await ok('herdr_hc', { argv: ['exec', 'pwd'] });
     assert.equal(workingDirectory.exit_code, 0);
     assert.equal(workingDirectory.stdout.trim(), runtime);
@@ -136,6 +160,7 @@ fi
     await ok('herdr_remove', { terminal: blank.address });
   } finally {
     await client.close();
+    if (window.listening) await new Promise(resolve => window.close(resolve));
     // These paths and the session belong to this test only. Never stop the user's core.
     await hc('server', 'stop');
     if (process.platform === 'darwin') await run('/usr/bin/trash', [runtime]);

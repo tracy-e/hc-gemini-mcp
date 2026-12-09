@@ -1,16 +1,16 @@
 import { execFile, spawn } from 'node:child_process';
 import { readFile, stat } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
-import { promisify, stripVTControlCharacters } from 'node:util';
+import { stripVTControlCharacters } from 'node:util';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
-import { configHome, cwd, env, requireApp, requireCore } from './local.mjs';
+import { appCall, listAppCommands } from './app.mjs';
+import { configHome, cwd, env, requireCore } from './local.mjs';
 import manifest from './package.json' with { type: 'json' };
 
 const config = env.HC_GEMINI_CONFIG || configHome;
 
-const run = promisify(execFile);
 const terminalRef = z.string().regex(/^[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)?$/).max(80)
   .describe('An explicit terminal address (preferred), such as t7 or machine/t7, or an exact terminal name.');
 const folder = z.string().refine(isAbsolute, 'Use an absolute local path.');
@@ -90,18 +90,6 @@ async function resolveTerminal(terminal, opts, state) {
   const t = await core('terminal.get', { terminal }, opts);
   if (t.state !== state) throw new Error(`Terminal ${t.address} is ${t.state}, not ${state}.`);
   return t.address;
-}
-
-async function appCall(args, { signal } = {}) {
-  try {
-    const { stdout } = await run(requireApp(), args, { cwd, env, signal, timeout: 80_000, maxBuffer: 2_000_000 });
-    return stdout.trim() ? JSON.parse(stdout) : null;
-  } catch (error) {
-    if (error.killed || signal?.aborted) {
-      throw new Error('No confirmation from Herdr App. Inspect its current state before retrying.');
-    }
-    throw new Error(error.stderr?.trim() || error.stdout?.trim() || error.message);
-  }
 }
 
 async function enabledTemplates(opts) {
@@ -257,15 +245,15 @@ tool('herdr_remove', 'Remove an existing finished terminal record and its output
   });
 
 tool('herdr_app_list', 'List the actual Herdr App spaces, tabs and panes with their IDs.', {}, 'read',
-  async (_, opts) => appCall(['ls'], opts));
+  async (_, opts) => appCall({ ls: true }, ['ls'], opts));
 
 tool('herdr_app_status', 'Get the current Herdr App window, focus, layout and overlays.', {}, 'read',
-  async (_, opts) => appCall(['status'], opts));
+  async (_, opts) => appCall({ status: true }, ['status'], opts));
 
 tool('herdr_app_commands', 'Discover built-in Herdr App commands and argument names. Filter by a prefix like tab. or an exact name like app.settings.', {
   prefix: z.string().max(96).optional(),
 }, 'read', async ({ prefix = '' }, opts) => {
-  const commands = await appCall(['commands'], opts);
+  const commands = await listAppCommands(opts);
   return { commands: commands.filter(c => c.name.startsWith(prefix)) };
 });
 
@@ -274,11 +262,11 @@ tool('herdr_app_do', 'Run a built-in Herdr App command from herdr_app_commands. 
   args_json: z.string().max(65_536).optional().describe('JSON object of arguments, e.g. {"id":"tab-id"}. Omit for no arguments.'),
 }, 'destructive', async ({ command, args_json = '{}' }, opts) => {
   const args = z.record(z.string(), z.unknown()).parse(JSON.parse(args_json));
-  const commands = await appCall(['commands'], opts);
+  const commands = await listAppCommands(opts);
   if (!commands.some(c => c.name === command)) throw new Error('Unknown App command; use herdr_app_commands.');
   const json = JSON.stringify(args);
   if (json.length > 65_536) throw new Error('App command arguments are too large.');
-  return { result: await appCall(['do', command, json], opts) };
+  return { result: await appCall({ do: command, args }, ['do', command, json], opts) };
 });
 
 await server.connect(new StdioServerTransport());

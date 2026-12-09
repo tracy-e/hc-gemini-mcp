@@ -18,19 +18,13 @@ You can also download the `.tgz` asset from the [latest GitHub release](https://
 3. For **Command**, paste the absolute launcher path printed by `hc-gemini-mcp --setup`. Save the connection.
 4. Start a chat and ask `@Herdr` to read the `hc` manual and list the open Herdr spaces and tabs.
 
-Setup writes the launcher to `~/.local/bin/hc-gemini-mcp-gemini`, inside a directory allowed by Gemini's default local MCP sandbox. The launcher records the Node.js and Herdr executable paths so it can start from the desktop with a minimal `PATH`. Run `hc-gemini-mcp --setup` again after changing your Node.js installation or Herdr environment, then reconnect in Gemini. Other local MCP clients can run `hc-gemini-mcp` without arguments over stdio.
+Setup writes the launcher to `~/.local/bin/hc-gemini-mcp-gemini`, inside a directory allowed by Gemini's default local MCP sandbox. It records the Node.js and Herdr executable paths and saves the installed Herdr App command list. Run `hc-gemini-mcp --setup` again after updating Herdr App or changing your Node.js installation or Herdr environment, then reconnect in Gemini. Other local MCP clients can run `hc-gemini-mcp` without arguments over stdio.
 
 ### Gemini sandbox settings
 
-Gemini's sandbox applies to the launcher, Node.js, the installed package, and both Herdr commands. If `herdr_app_list` reports `spawn EPERM` or `Operation not permitted`, grant the connection access to the folder that contains `Herdr.app`.
+Keep your usual chat working directory. The window tools connect to Herdr App's local control socket while the App is running. The Core tools call `hc`. Herdr CLI calls use `HC_GEMINI_CWD` or your home folder by default, and `herdr_run` accepts a working directory for each launch.
 
-1. In the Herdr MCP connection, open **Sandbox settings → Customize Sandbox → Add Folder**. Choose `~/Applications` for a per-user installation or `/Applications` for a system-wide installation. In a macOS folder picker, press Shift-Command-G to enter the path directly.
-2. If Gemini shows a list of connected folders, select the entry with the exact path you need. Gemini may display both entries as **Applications**, with their different paths underneath. If the path is missing, add it in **Settings → Connected folders** and return to the connection settings.
-3. Save and reconnect Herdr MCP. In a new chat with your usual project folder or no folder selected, retry `herdr_app_list`.
-
-The sandbox folder grants this connection permission to start `herdr-app`. Keep your usual chat working directory. Herdr CLI calls use `HC_GEMINI_CWD` or your home folder by default, and `herdr_run` accepts a working directory for each launch.
-
-If the error points to Herdr's configuration or socket, add the path reported by the tool. The default Herdr App and Core configuration directories are `~/.config/herdr-app` and `~/.config/herdr-core`. **Full Access** grants this connection access to all folders on your Mac.
+If Gemini reports denied access to the control socket, allow the Herdr App data folder in the Herdr MCP connection's **Sandbox settings**. Its default path is `~/.config/herdr-app`. Save the connection and retry `herdr_app_list` in a chat with your usual project folder.
 
 ## What Gemini can do
 
@@ -46,7 +40,7 @@ If the error points to Herdr's configuration or socket, add the path reported by
 
 ## Shared data and permissions
 
-The server calls the installed `hc` and `herdr-app` using the same account and default Herdr environment. It uses the existing Core and App data, so a terminal created in either client is visible from the other. Pass an App space ID from `herdr_app_list` as `space` to `herdr_run` if you want the new terminal to appear in that space.
+The server uses the installed `hc` and connects to the running Herdr App using the same account and default Herdr environment. It uses the existing Core and App data, so a terminal created in either client is visible from the other. Pass an App space ID from `herdr_app_list` as `space` to `herdr_run` if you want the new terminal to appear in that space.
 
 For a custom Herdr setup, run `hc-gemini-mcp --setup` from a shell with the same `HC_SOCKET` or `HC_SESSION`, XDG directories, and `HERDR_APP_HOME` as Herdr App. `HC_GEMINI_HC` and `HC_GEMINI_APP` can point to alternate absolute executable paths. `HC_GEMINI_CWD` sets the working directory for local CLI calls and defaults to your home directory.
 

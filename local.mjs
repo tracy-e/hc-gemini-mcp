@@ -1,5 +1,5 @@
 import { accessSync, constants } from 'node:fs';
-import { delimiter, isAbsolute, join } from 'node:path';
+import { delimiter, isAbsolute, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 
 export const env = { ...process.env };
@@ -10,7 +10,9 @@ delete env.HC_SCOPE;
 
 const home = homedir();
 export const cwd = env.HC_GEMINI_CWD || home;
-export const configHome = join(env.XDG_CONFIG_HOME || join(home, '.config'), 'hc-gemini-mcp');
+const configRoot = env.XDG_CONFIG_HOME || join(home, '.config');
+export const configHome = join(configRoot, 'hc-gemini-mcp');
+export const appSocket = resolve(cwd, env.HERDR_APP_HOME || join(configRoot, 'herdr-app'), 'herdr-app.sock');
 const executableDirs = [
   ...((env.PATH || '').split(delimiter).filter(isAbsolute)),
   join(home, '.local', 'bin'),
@@ -26,7 +28,7 @@ function findExecutable(name) {
       accessSync(path, constants.X_OK);
       return path;
     } catch (error) {
-      if (!['ENOENT', 'EACCES', 'ENOTDIR', 'ELOOP'].includes(error.code)) throw error;
+      if (!['ENOENT', 'EACCES', 'EPERM', 'ENOTDIR', 'ELOOP'].includes(error.code)) throw error;
     }
   }
 }

@@ -1,11 +1,11 @@
 {
   "name": "hc-gemini-mcp",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Connect Gemini for macOS to the Herdr Core and desktop app you already use.",
   "license": "MIT",
   "type": "module",
   "bin": { "hc-gemini-mcp": "cli.mjs" },
-  "files": ["cli.mjs", "local.mjs", "server.mjs", "SECURITY.md", "VERIFY.md"],
+  "files": ["cli.mjs", "local.mjs", "app.mjs", "server.mjs", "SECURITY.md", "VERIFY.md"],
   "engines": { "node": ">=22" },
   "repository": { "type": "git", "url": "git+https://github.com/tracy-e/hc-gemini-mcp.git" },
   "bugs": { "url": "https://github.com/tracy-e/hc-gemini-mcp/issues" },
