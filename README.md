@@ -22,7 +22,11 @@ Setup writes the launcher to `~/.local/bin/hc-gemini-mcp-gemini`, inside a direc
 
 ### Gemini sandbox settings
 
-Gemini's sandbox applies to the launcher, Node.js, the installed package, and both Herdr commands. If `herdr_app_list` reports `spawn EPERM` or `Operation not permitted`, open the connection's **Sandbox settings**, select **Customize Sandbox**, and click **Add Folder**. Select the folder that contains `Herdr.app`. For a per-user installation, press Shift-Command-G in the picker and enter `~/Applications`. For a system-wide installation, select `/Applications`. Save the connection and retry `herdr_app_list`.
+Gemini's sandbox applies to the launcher, Node.js, the installed package, and both Herdr commands. If `herdr_app_list` reports `spawn EPERM` or `Operation not permitted`, grant the connection access to the folder that contains `Herdr.app`.
+
+1. In Gemini, open **Settings → Connected folders → Add folder**. In the macOS folder picker, press Shift-Command-G and enter `~/Applications` for a per-user installation or `/Applications` for a system-wide installation.
+2. In the Herdr MCP connection, open **Sandbox settings → Customize Sandbox → Add Folder**. Select the entry with the exact path you added. Gemini may display both entries as **Applications**, with their different paths underneath.
+3. Save the connection, reconnect it, and retry `herdr_app_list`.
 
 If the error points to Herdr's configuration or socket, add the path reported by the tool. The default Herdr App and Core configuration directories are `~/.config/herdr-app` and `~/.config/herdr-core`. **Full Access** grants this connection access to all folders on your Mac.
 
