@@ -17,6 +17,6 @@ The integration test connects over MCP using a launcher with a minimal `PATH`, c
 
 To verify the desktop connection, install into your regular npm prefix and run `hc-gemini-mcp --setup` with its default launcher location. Add the printed launcher as a temporary **Local MCP** connection in Gemini. In a new chat, ask Gemini to call `herdr_skill` and check that the response matches `hc --skill`. Ask it to call `herdr_hc` with `["ls", "--help"]` and check for exit code `0` and the command help.
 
-Call `herdr_app_list` and compare the space and tab IDs with `herdr-app ls`. If the App tool reports `spawn EPERM`, follow the [Gemini sandbox settings](README.md#gemini-sandbox-settings) instructions and retry.
+Call `herdr_app_list` and compare the space and tab IDs with `herdr-app ls`. If the App tool reports `spawn EPERM`, follow the [Gemini sandbox settings](README.md#gemini-sandbox-settings) instructions. Retry in a new chat with a project folder selected that is different from the Herdr App installation folder.
 
 Remove the temporary connection from Gemini and move the `.test/package` directory to Trash when you finish.

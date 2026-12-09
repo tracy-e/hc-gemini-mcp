@@ -24,9 +24,11 @@ Setup writes the launcher to `~/.local/bin/hc-gemini-mcp-gemini`, inside a direc
 
 Gemini's sandbox applies to the launcher, Node.js, the installed package, and both Herdr commands. If `herdr_app_list` reports `spawn EPERM` or `Operation not permitted`, grant the connection access to the folder that contains `Herdr.app`.
 
-1. In Gemini, open **Settings → Connected folders → Add folder**. In the macOS folder picker, press Shift-Command-G and enter `~/Applications` for a per-user installation or `/Applications` for a system-wide installation.
-2. In the Herdr MCP connection, open **Sandbox settings → Customize Sandbox → Add Folder**. Select the entry with the exact path you added. Gemini may display both entries as **Applications**, with their different paths underneath.
-3. Save the connection, reconnect it, and retry `herdr_app_list`.
+1. In the Herdr MCP connection, open **Sandbox settings → Customize Sandbox → Add Folder**. Choose `~/Applications` for a per-user installation or `/Applications` for a system-wide installation. In a macOS folder picker, press Shift-Command-G to enter the path directly.
+2. If Gemini shows a list of connected folders, select the entry with the exact path you need. Gemini may display both entries as **Applications**, with their different paths underneath. If the path is missing, add it in **Settings → Connected folders** and return to the connection settings.
+3. Save and reconnect Herdr MCP. In a new chat with your usual project folder or no folder selected, retry `herdr_app_list`.
+
+The sandbox folder grants this connection permission to start `herdr-app`. Keep your usual chat working directory. Herdr CLI calls use `HC_GEMINI_CWD` or your home folder by default, and `herdr_run` accepts a working directory for each launch.
 
 If the error points to Herdr's configuration or socket, add the path reported by the tool. The default Herdr App and Core configuration directories are `~/.config/herdr-app` and `~/.config/herdr-core`. **Full Access** grants this connection access to all folders on your Mac.
 

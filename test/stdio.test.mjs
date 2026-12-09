@@ -18,7 +18,9 @@ test('Gemini-style stdio lifecycle, full terminal controls, and App command disc
   const runtime = await mkdtemp(join(artifacts, 'run-'));
   const config = join(runtime, 'c', 'herdr-core');
   const appFixture = join(runtime, 'herdr-app');
+  await writeFile(join(runtime, 'herdr-working-directory'), '');
   await writeFile(appFixture, `#!/bin/sh
+test -f herdr-working-directory || exit 1
 if [ "$1" = commands ]; then
   echo '[{"name":"tab.new"}]'
 else
@@ -44,7 +46,7 @@ fi
   const { stdout } = await run(process.execPath, [entryPoint, '--setup'], { env: isolatedEnv });
   const launch = stdout.trimEnd();
   const client = new Client({ name: 'local-stdio-check', version: '0.1.0' });
-  const transport = new StdioClientTransport({ command: launch, env: {
+  const transport = new StdioClientTransport({ command: launch, cwd: project, env: {
     HOME: process.env.HOME,
     PATH: '/usr/bin:/bin',
     HC_TERMINAL_ID: 't9999',
@@ -69,6 +71,9 @@ fi
     assert.equal((await client.readResource({ uri: manualUri })).contents[0].text, skill);
     assert((await ok('herdr_app_commands', { prefix: 'tab.' })).commands.some(c => c.name === 'tab.new'));
     assert.deepEqual(await ok('herdr_app_list'), { spaces: [] });
+    const workingDirectory = await ok('herdr_hc', { argv: ['exec', 'pwd'] });
+    assert.equal(workingDirectory.exit_code, 0);
+    assert.equal(workingDirectory.stdout.trim(), runtime);
     assert.equal((await call('herdr_app_do', { command: 'nonexistent.command' })).isError, true);
     assert.deepEqual(await ok('herdr_list'), { terminals: [], truncated: false });
     assert.deepEqual(await ok('herdr_templates'), { templates: [] });
