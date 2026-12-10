@@ -106,6 +106,9 @@ fi
     const unmanaged = JSON.parse(await hc('run', '--bg', '--name', 'unmanaged', '--', '/bin/echo', 'local-read-check'));
     const terminal = unmanaged.address;
     await hc('wait', terminal);
+    assert.deepEqual(await ok('herdr_wait', { terminal, statuses: ['done'] }), {
+      terminal, reason: 'finished', status: null,
+    });
     const raw = await ok('herdr_hc', { argv: ['get', terminal] });
     assert.equal(raw.exit_code, 0);
     assert.equal(JSON.parse(raw.stdout).address, terminal);
@@ -135,7 +138,22 @@ fi
       'import { createInterface } from "node:readline";',
       'console.log("test assistant ready");',
       'const input = createInterface({ input: process.stdin, terminal: false });',
-      'input.on("line", line => console.log("ack: " + line));',
+      'const report = state => process.stdout.write(`\\x1b]7501;state=${state}:app=gemini-test\\x07`);',
+      'input.on("line", line => {',
+      '  console.log("ack: " + line);',
+      '  if (line === "report-status") {',
+      '    report("working");',
+      '    setTimeout(() => report("blocked"), 500);',
+      '  } else if (line === "finish-turn") {',
+      '    report("working");',
+      '    setTimeout(() => report("done"), 300);',
+      '  } else if (line === "delayed-turn") {',
+      '    setTimeout(() => {',
+      '      report("working");',
+      '      setTimeout(() => report("done"), 300);',
+      '    }, 300);',
+      '  }',
+      '});',
     ].join('\n'));
     await writeFile(join(config, 'templates', 'gemini-test.md'),
       `---\ncommand: '${process.execPath}' '${fixture}'\nready: quiet\ndescription: Test fixture\n---\n`);
@@ -144,20 +162,76 @@ fi
     const started = await ok('herdr_start', { template: 'gemini-test', name: 'dispatch', task: 'FIRST_TASK' });
     assert.equal(started.first_message.sent, true, JSON.stringify(started));
     assert.equal(started.managed, true);
+    assert.equal(started.cwd, runtime);
     const id = started.address;
-    assert.equal((await ok('herdr_send', { terminal: id, text: 'FOLLOW_UP' })).delivered, true);
+    const sent = await ok('herdr_send', { terminal: id, text: 'LINE_ONE\r\nLINE_TWO' });
+    assert.equal(sent.delivered, true);
     assert.equal((await ok('herdr_wait', { terminal: id, seconds: 1 })).reason, 'timeout');
-    assert.match((await ok('herdr_read', { terminal: id })).text, /ack:.*FOLLOW_UP/);
+    const readBack = (await ok('herdr_read', { terminal: id })).text;
+    assert.match(readBack, /ack:.*LINE_ONE/);
+    assert.match(readBack, /ack:.*LINE_TWO/);
+    const [matching] = await Promise.all([
+      ok('herdr_wait', { terminal: id, statuses: ['done', 'blocked'] }),
+      hc('send', id, 'report-status'),
+    ]);
+    assert.deepEqual(matching, { terminal: id, reason: 'matched', status: 'blocked', source: 'event' });
+    assert.deepEqual(await ok('herdr_wait', { terminal: id, statuses: ['blocked'] }), {
+      terminal: id, reason: 'matched', status: 'blocked', source: 'snapshot',
+    });
+    assert.deepEqual(await ok('herdr_wait', { terminal: id, statuses: ['done'], seconds: 1 }), {
+      terminal: id, reason: 'timeout', status: 'blocked',
+    });
+
+    // Clear blocked state with finish-turn, then verify after_turn prevents matching stale done.
+    await hc('send', '--force', id, 'finish-turn');
+    const doneWait = await ok('herdr_wait', { terminal: id, statuses: ['done'], seconds: 5 });
+    assert.equal(doneWait.status, 'done');
+    const currentTurn = (await ok('herdr_get', { terminal: id })).turn;
+    assert(currentTurn >= 2, JSON.stringify(currentTurn));
+    const afterSend = await ok('herdr_send', { terminal: id, text: 'delayed-turn' });
+    assert.equal(afterSend.turn, currentTurn);
+    const nextDone = await ok('herdr_wait', {
+      terminal: id, statuses: ['done'], after_turn: afterSend.turn, seconds: 5,
+    });
+    assert.equal(nextDone.reason, 'matched');
+    assert.equal(nextDone.status, 'done');
+    assert.equal(nextDone.turn, currentTurn + 1);
+
+    // send with wait_seconds uses Core turn tracking directly.
+    const sendWait = await ok('herdr_send', { terminal: id, text: 'finish-turn', wait_seconds: 5 });
+    assert.equal(sendWait.delivered, true);
+    assert.equal(sendWait.wait.ended, true);
+    assert.equal(sendWait.wait.status, 'done');
+
     await ok('herdr_interrupt', { terminal: id });
     // Finish explicitly from the operator side if Core did not terminate it on Ctrl+C.
     if ((await ok('herdr_get', { terminal: id })).state === 'live') await hc('kill', id);
     await ok('herdr_remove', { terminal: id });
 
-    const blank = await ok('herdr_start', { template: 'gemini-test', name: 'no-task' });
+    // Test cwd override on herdr_start, template launch via herdr_run, and herdr_wait_any.
+    const altCwd = join(runtime, 'alt-project');
+    await mkdir(altCwd, { recursive: true });
+    const blank = await ok('herdr_start', { template: 'gemini-test', name: 'no-task', cwd: altCwd });
     assert.equal(blank.first_message, null);
+    assert.equal(blank.cwd, altCwd);
+    const second = await ok('herdr_run', { argv: ['gemini-test', 'SECOND_TASK'], name: 'second-agent', cwd: altCwd });
+    assert.equal(second.first_message.sent, true, JSON.stringify(second));
+    assert.equal(second.cwd, altCwd);
+    assert.equal((await ok('herdr_wait_any', { terminals: [blank.address, second.address], statuses: ['done'], seconds: 1 })).reason, 'timeout');
+    const [anyDone] = await Promise.all([
+      ok('herdr_wait_any', { terminals: [blank.address, second.address], statuses: ['done'], seconds: 5 }),
+      hc('send', second.address, 'finish-turn'),
+    ]);
+    assert.equal(anyDone.terminal, second.address);
+    assert.equal(anyDone.reason, 'matched');
+    assert.equal(anyDone.status, 'done');
+    assert.equal((await call('herdr_wait_any', { terminals: ['does-not-exist'], seconds: 1 })).isError, true);
+
     assert.equal((await ok('herdr_close', { terminal: blank.address })).state, 'finished');
     assert.equal((await ok('herdr_get', { terminal: blank.address })).state, 'finished');
     await ok('herdr_remove', { terminal: blank.address });
+    await ok('herdr_close', { terminal: second.address });
+    await ok('herdr_remove', { terminal: second.address });
   } finally {
     await client.close();
     if (window.listening) await new Promise(resolve => window.close(resolve));
@@ -167,3 +241,4 @@ fi
     else await rm(runtime, { recursive: true, force: true });
   }
 });
+

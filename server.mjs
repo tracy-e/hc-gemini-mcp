@@ -17,17 +17,20 @@ const folder = z.string().refine(isAbsolute, 'Use an absolute local path.');
 const spaceId = z.string().min(1).max(128).describe('Herdr App space ID from herdr_app_list.');
 const name = z.string().regex(/^[a-z0-9_-]{1,32}$/);
 const templateName = z.string().regex(/^gemini-[a-z0-9_-]{1,24}$/);
-const taskText = z.string().trim().min(1).max(8_000).regex(/^[^\x00-\x08\x0B-\x1F\x7F-\x9F]*$/);
+const taskText = z.string().trim().min(1).max(32_000).regex(/^[^\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F]*$/);
+const agentStatuses = z.enum(['idle', 'working', 'done', 'blocked', 'error']);
 const managed = { gemini_mcp: 'managed' };
 
 // One plain-mode connection per call using the same environment as the CLI.
-function core(method, params, { signal, timeoutMs = 15_000 } = {}) {
+// An observer can keep the connection open after the reply to read notifications.
+function core(method, params, { signal, timeoutMs = 15_000, observe } = {}) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(signal.reason);
     const child = spawn(requireCore(), ['connect'], {
       stdio: ['pipe', 'pipe', 'pipe'], cwd, env,
     });
     let finished = false;
+    let subscribed = false;
     let stderr = '';
     let stdout = '';
     const uncertain = () => `No confirmation for ${method}. Inspect the terminal before retrying.`;
@@ -42,33 +45,161 @@ function core(method, params, { signal, timeoutMs = 15_000 } = {}) {
       else resolve(result);
     };
     const abort = () => finish(new Error(uncertain()));
-    const timer = setTimeout(abort, timeoutMs);
+    const timer = setTimeout(() => {
+      if (subscribed) deliver({ timeout: true });
+      else abort();
+    }, timeoutMs);
     signal?.addEventListener('abort', abort, { once: true });
     child.on('error', finish);
     child.stdin.on('error', () => {}); // The connection may close before flushing.
     child.stderr.setEncoding('utf8').on('data', (chunk) => {
       stderr = (stderr + chunk).slice(-1_600);
     });
+    function deliver(message) {
+      try {
+        const result = observe(message);
+        if (result !== undefined) finish(null, result);
+      } catch (error) {
+        finish(error);
+      }
+    }
     child.stdout.setEncoding('utf8').on('data', (chunk) => {
       stdout += chunk;
-      if (stdout.length > 2_000_000) return finish(new Error(`Response too large. ${uncertain()}`));
-      const end = stdout.indexOf('\n');
-      if (end < 0) return;
-      let reply;
-      try { reply = JSON.parse(stdout.slice(0, end)); }
-      catch { return finish(new Error('Invalid response from hc connect.')); }
-      if (reply?.jsonrpc !== '2.0' || reply.id !== 1) {
-        return finish(new Error(`Unexpected Herdr response. ${uncertain()}`));
+      while (!finished) {
+        const end = stdout.indexOf('\n');
+        if ((end < 0 ? stdout.length : end) > 2_000_000) {
+          return finish(new Error(`Response too large. ${uncertain()}`));
+        }
+        if (end < 0) return;
+        let reply;
+        try { reply = JSON.parse(stdout.slice(0, end)); }
+        catch { return finish(new Error('Invalid response from hc connect.')); }
+        stdout = stdout.slice(end + 1);
+        if (reply?.jsonrpc !== '2.0' || (subscribed ? typeof reply.method !== 'string' : reply.id !== 1)) {
+          return finish(new Error(`Unexpected Herdr response. ${uncertain()}`));
+        }
+        if (subscribed) {
+          deliver({ notification: reply });
+          continue;
+        }
+        if (reply.error) {
+          const { data, message } = reply.error;
+          return finish(new Error([data?.kind, message, data?.hint].filter(Boolean).join(': ')));
+        }
+        if (!Object.hasOwn(reply, 'result')) return finish(new Error(uncertain()));
+        if (!observe) return finish(null, reply.result);
+        subscribed = true;
+        deliver({ snapshot: reply.result });
       }
-      if (reply.error) {
-        const { data, message } = reply.error;
-        return finish(new Error([data?.kind, message, data?.hint].filter(Boolean).join(': ')));
-      }
-      if (!Object.hasOwn(reply, 'result')) return finish(new Error(uncertain()));
-      finish(null, reply.result);
     });
     child.on('close', () => finish(new Error(`${uncertain()} ${clean(stderr).trim()}`.trim())));
     child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method, params })}\n`);
+  });
+}
+
+function waitForStatus(terminal, statuses, seconds, opts) {
+  let address;
+  let status;
+  let turn;
+  let seq;
+  const afterTurn = opts?.afterTurn;
+  const result = (reason, source) => ({
+    terminal: address, reason, status,
+    ...(afterTurn !== undefined && turn !== undefined && { turn }),
+    ...(source && { source }),
+  });
+  return core('events.subscribe', { terminal }, {
+    ...opts, timeoutMs: seconds * 1_000,
+    observe({ snapshot, notification, timeout }) {
+      if (timeout) return result('timeout');
+      if (notification?.method === 'missed') snapshot = notification.params;
+      if (snapshot) {
+        seq = snapshot.seq;
+        const record = snapshot.terminals[0];
+        if (!record && !address) throw new Error(`No terminal in the Herdr event snapshot for ${terminal}.`);
+        if (!record) return result('unavailable');
+        address = record.address;
+        status = record.status?.state ?? null;
+        turn = record.turn ?? 0;
+        if (record.state === 'finished') return result('finished');
+        if (statuses.includes(status) && (afterTurn === undefined || turn > afterTurn)) {
+          return result('matched', 'snapshot');
+        }
+      }
+      if (notification?.method !== 'event') return;
+      const event = notification.params;
+      if (event.terminal !== address || event.seq <= seq) return;
+      seq = event.seq;
+      if (['finished', 'removed', 'lost'].includes(event.type)) return result(event.type);
+      if (event.type === 'turn') {
+        turn = event.data.turn ?? turn;
+        status = event.data.state ?? status;
+        if (statuses.includes(status) && (afterTurn === undefined || turn > afterTurn)) {
+          return result('matched', 'event');
+        }
+        return;
+      }
+      if (!['status', 'created', 'restarted'].includes(event.type)) return;
+      status = event.data.status?.state ?? null;
+      if (event.data.turn !== undefined) turn = event.data.turn;
+      if (!statuses.includes(status)) return;
+      if (afterTurn === undefined || turn > afterTurn || ['blocked', 'error'].includes(status)) {
+        return result('matched', 'event');
+      }
+    },
+  });
+}
+
+function waitForAny(terminals, statuses, seconds, opts) {
+  const wanted = new Set();
+  const states = new Map();
+  let seq = 0;
+  return core('events.subscribe', {}, {
+    ...opts, timeoutMs: seconds * 1_000,
+    observe({ snapshot, notification, timeout }) {
+      if (timeout) return { reason: 'timeout', terminals: [...states.values()] };
+      if (notification?.method === 'missed') snapshot = notification.params;
+      if (snapshot) {
+        seq = snapshot.seq;
+        states.clear();
+        wanted.clear();
+        const unmatched = new Set(terminals);
+        for (const t of snapshot.terminals) {
+          const hitAddress = unmatched.has(t.address);
+          const hitName = Boolean(t.name && unmatched.has(t.name));
+          if (!hitAddress && !hitName) continue;
+          if (hitAddress) unmatched.delete(t.address);
+          if (hitName) unmatched.delete(t.name);
+          wanted.add(t.address);
+          const status = t.status?.state ?? null;
+          const entry = { terminal: t.address, name: t.name ?? null, state: t.state, status, turn: t.turn ?? 0 };
+          states.set(t.address, entry);
+          if (t.state === 'finished') return { ...entry, reason: 'finished', source: 'snapshot' };
+          if (statuses.includes(status)) return { ...entry, reason: 'matched', source: 'snapshot' };
+        }
+        if (unmatched.size > 0) {
+          throw new Error(`Unknown terminal(s) in wait list: ${[...unmatched].join(', ')}`);
+        }
+      }
+      if (notification?.method !== 'event') return;
+      const event = notification.params;
+      if (!wanted.has(event.terminal) || event.seq <= seq) return;
+      seq = event.seq;
+      const entry = states.get(event.terminal);
+      if (['finished', 'removed', 'lost'].includes(event.type)) {
+        return { ...entry, state: event.type === 'finished' ? 'finished' : entry.state, reason: event.type, source: 'event' };
+      }
+      if (event.type === 'turn') {
+        entry.turn = event.data.turn ?? entry.turn;
+        entry.status = event.data.state ?? entry.status;
+      } else if (['status', 'created', 'restarted'].includes(event.type)) {
+        entry.status = event.data.status?.state ?? null;
+        if (event.data.turn !== undefined) entry.turn = event.data.turn;
+      } else {
+        return;
+      }
+      if (statuses.includes(entry.status)) return { ...entry, reason: 'matched', source: 'event' };
+    },
   });
 }
 
@@ -79,9 +210,12 @@ function clean(text) {
 function summary(t) {
   return {
     address: t.address, name: t.name ?? null, template: t.template ?? null,
+    cwd: t.foreground?.cwd ?? t.cwd ?? null,
     state: t.state, status: t.status ?? null, turn: t.turn ?? 0,
+    reported: Boolean(t.reported),
     managed: t.labels?.gemini_mcp === managed.gemini_mcp,
-    exit_code: t.exit_code ?? null, first_message: t.first_message ?? null,
+    exit_code: t.exit_code ?? null, reason: t.reason ?? null,
+    first_message: t.first_message ?? null,
   };
 }
 
@@ -190,41 +324,62 @@ tool('herdr_read', 'Read the terminal screen and optionally some history, with a
 tool('herdr_templates', 'List the configured Gemini launch presets. Use herdr_run for an explicit argv or herdr_app_do for an App tab.', {},
   'read', async (_, opts) => ({ templates: await enabledTemplates(opts) }));
 
-tool('herdr_start', 'Start a Gemini launch preset. Pass a space ID to show a tab in Herdr App. Omit task to start without a task; after dispatch, check first_message.sent.', {
-  template: templateName, name, task: taskText.optional(), space: spaceId.optional(),
-}, 'write', async ({ template, name, task, space }, opts) => {
+tool('herdr_start', 'Start a Gemini launch preset. Pass cwd to override the preset’s default directory, and space to show a tab in Herdr App. Omit task to start without a task; after dispatch, check first_message.sent.', {
+  template: templateName, name, task: taskText.optional(), cwd: folder.optional(), space: spaceId.optional(),
+}, 'write', async ({ template, name, task, cwd: targetCwd, space }, opts) => {
   const spec = (await enabledTemplates(opts)).find(t => t.name === template);
   if (!spec) throw new Error('Template is not enabled. Use herdr_templates.');
-  if (!(await stat(spec.cwd)).isDirectory()) throw new Error('The configured working directory is not a directory.');
+  const workDir = targetCwd ?? spec.cwd;
+  if (!(await stat(workDir)).isDirectory()) throw new Error('The working directory is not a directory.');
+  const normalizedTask = task?.replace(/\r\n?/g, '\n');
   const result = await core('terminal.run', {
-    argv: task === undefined ? [template] : [template, task],
-    cwd: spec.cwd, labels: { ...managed, ...(space && { 'herdr.space': space }) }, name, no_parent: true,
+    argv: normalizedTask === undefined ? [template] : [template, normalizedTask],
+    cwd: workDir, labels: { ...managed, ...(space && { 'herdr.space': space }) }, name, no_parent: true,
     no_notify: true, wait: false,
   }, { ...opts, timeoutMs: 80_000 });
   return summary(result);
 });
 
-tool('herdr_run', 'Start a program by argv on the shared Core. Pass an App space ID to show a tab there; omit it for a background terminal.', {
-  argv: z.array(z.string().max(8_000)).min(1).max(64), name: name.optional(),
+tool('herdr_run', 'Start a program or Herdr template by argv on the shared Core. Pass the project folder as cwd and an App space ID to show a tab there; omit space for a background terminal. For Codex, pass --no-daemon.', {
+  argv: z.array(z.string().max(32_000)).min(1).max(64), name: name.optional(),
   cwd: folder.optional(), space: spaceId.optional(),
 }, 'write', async ({ space, ...params }, opts) => summary(await core('terminal.run', {
   ...params, labels: { ...managed, ...(space && { 'herdr.space': space }) },
   no_parent: true, no_notify: true, wait: false,
-}, opts)));
+}, { ...opts, timeoutMs: 80_000 })));
 
-tool('herdr_send', 'Send input and press Enter in an existing terminal. Does not force past a blocked state. Delivery is not completion.', {
+tool('herdr_send', 'Send input and press Enter in an existing terminal. Does not force past a blocked state. Delivery is not completion; pass the returned turn as after_turn to herdr_wait, or set wait_seconds to wait immediately for this turn.', {
   terminal: terminalRef, text: taskText,
-}, 'write', async ({ terminal, text }, opts) => {
+  wait_seconds: z.number().int().min(1).max(20).optional()
+    .describe('Optional seconds to wait immediately for this send’s turn to stop working.'),
+}, 'write', async ({ terminal, text, wait_seconds }, opts) => {
   const target = await resolveTerminal(terminal, opts, 'live');
-  const { turn, status, started } = await core('terminal.send', { terminal: target, text, force: false, wait: false },
-    { ...opts, timeoutMs: 80_000 });
-  return { delivered: true, turn, status: status ?? null, started: started ?? null };
+  const normalized = text.replace(/\r\n?/g, '\n');
+  const wait = wait_seconds !== undefined;
+  const { turn, status, started, wait: waitResult } = await core('terminal.send', {
+    terminal: target, text: normalized, force: false, wait, ...(wait && { timeout: wait_seconds }),
+  }, { ...opts, timeoutMs: wait ? Math.max(80_000, (wait_seconds + 8) * 1_000) : 80_000 });
+  return { delivered: true, turn, status: status ?? null, started: started ?? null, ...(waitResult && { wait: waitResult }) };
 });
 
-tool('herdr_wait', 'Wait briefly for an observed stop, status, or exit. A timeout is a check-in; the terminal can continue working.', {
+tool('herdr_wait', 'Wait for one terminal. Supply statuses to return only when an agent reports one of those states, or omit them to wait for it to stop working. Pass after_turn (from herdr_send or herdr_start) with statuses so a prior turn’s done state is not matched prematurely. A timeout is a check-in; the terminal can continue working.', {
   terminal: terminalRef, seconds: z.number().int().min(1).max(20).optional(),
-}, 'read', async ({ terminal, seconds = 10 }, opts) =>
-  core('terminal.wait', { terminal, timeout: seconds }, { ...opts, timeoutMs: (seconds + 8) * 1_000 }));
+  statuses: z.array(agentStatuses).min(1).max(5).optional()
+    .describe('Agent states to match. If the agent is already in a requested state (and past after_turn if given), return immediately.'),
+  after_turn: z.number().int().min(0).optional()
+    .describe('Only match statuses once turn > after_turn (or on a live blocked/error/exit event). Prevents matching a stale done from an earlier turn.'),
+}, 'read', async ({ terminal, seconds = 10, statuses, after_turn }, opts) => {
+  if (statuses) return waitForStatus(terminal, statuses, seconds, { ...opts, afterTurn: after_turn });
+  return core('terminal.wait', { terminal, timeout: seconds }, { ...opts, timeoutMs: (seconds + 8) * 1_000 });
+});
+
+tool('herdr_wait_any', 'Wait across multiple terminals and return as soon as any one matches a requested status or finishes. A timeout is a check-in with current statuses.', {
+  terminals: z.array(terminalRef).min(1).max(20),
+  seconds: z.number().int().min(1).max(20).optional(),
+  statuses: z.array(agentStatuses).min(1).max(5).optional()
+    .describe('States to match; defaults to ["idle", "done", "blocked", "error"].'),
+}, 'read', async ({ terminals, seconds = 10, statuses = ['idle', 'done', 'blocked', 'error'] }, opts) =>
+  waitForAny(terminals, statuses, seconds, opts));
 
 tool('herdr_interrupt', 'Ask an existing terminal to interrupt its current turn without terminating its program.', { terminal: terminalRef },
   'destructive', async ({ terminal }, opts) => {
