@@ -19,4 +19,6 @@ To verify the desktop connection, install into your regular npm prefix and run `
 
 In a new chat with your usual project folder, call `herdr_app_list` and compare the space and tab IDs with `herdr-app ls`. Also call `herdr_app_status` and `herdr_app_commands`. If Gemini reports denied access to the socket, follow the [Gemini sandbox settings](README.md#gemini-sandbox-settings) instructions and retry in the same project.
 
+For status matching, pass a live terminal's address, its current agent state in `statuses`, and `seconds: 1` to `herdr_wait`. Check for `reason: "matched"` and `source: "snapshot"`. Repeat with `statuses: ["error"]` on a healthy agent that stays in its current state and check for `reason: "timeout"`. The integration test also changes an agent's state during the call and checks for `source: "event"`.
+
 Remove the temporary connection from Gemini and move the `.test/package` directory to Trash when you finish.
