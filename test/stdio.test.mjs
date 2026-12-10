@@ -157,8 +157,25 @@ fi
     ].join('\n'));
     await writeFile(join(config, 'templates', 'gemini-test.md'),
       `---\ncommand: '${process.execPath}' '${fixture}'\nready: quiet\ndescription: Test fixture\n---\n`);
+    await writeFile(join(config, 'templates', 'reviewer.md'),
+      `---\ncommand: '${process.execPath}' '${fixture}'\nready: quiet\ndescription: Non-gemini template\n---\n`);
+
+    // Templates work without allowed-templates.json and without gemini- prefix.
+    const discovered = await ok('herdr_agents');
+    assert(discovered.templates.some(t => t.name === 'reviewer'));
+    assert(discovered.agents.some(a => a.name === 'codex' && a.supports_initial_task));
+    assert(discovered.agents.some(a => a.name === 'claude' && a.supports_initial_task));
+    assert(discovered.agents.some(a => a.name === 'pi' && a.supports_initial_task));
+    assert.equal((await call('herdr_agent', { agent: 'sh', cwd: runtime })).isError, true);
+
+    const reviewer = await ok('herdr_agent', { agent: 'reviewer', cwd: runtime, name: 'rev-agent', task: 'REVIEW_THIS' });
+    assert.equal(reviewer.first_message.sent, true);
+    assert.equal(reviewer.cwd, runtime);
+    await ok('herdr_close', { terminal: reviewer.address });
+    await ok('herdr_remove', { terminal: reviewer.address });
+
     await writeFile(join(config, 'allowed-templates.json'), JSON.stringify({ 'gemini-test': runtime }));
-    assert.equal((await ok('herdr_templates')).templates[0].name, 'gemini-test');
+    assert((await ok('herdr_templates')).templates.some(t => t.name === 'gemini-test'));
     const started = await ok('herdr_start', { template: 'gemini-test', name: 'dispatch', task: 'FIRST_TASK' });
     assert.equal(started.first_message.sent, true, JSON.stringify(started));
     assert.equal(started.managed, true);
@@ -242,3 +259,73 @@ fi
   }
 });
 
+test('herdr_agent launches direct coding agent CLIs with safe interactive flags', { timeout: 30_000 }, async () => {
+  const artifacts = join(project, '.test');
+  await mkdir(artifacts, { recursive: true, mode: 0o700 });
+  const runtime = await mkdtemp(join(artifacts, 'agents-'));
+  const binDir = join(runtime, 'bin');
+  await mkdir(binDir, { recursive: true });
+  const hcBin = (await run('which', ['hc'])).stdout.trim();
+  const isolatedEnv = {
+    HOME: runtime,
+    PATH: `${binDir}:/usr/bin:/bin`,
+    XDG_CONFIG_HOME: join(runtime, 'c'),
+    XDG_STATE_HOME: join(runtime, 's'),
+    XDG_RUNTIME_DIR: join(runtime, 'r'),
+    HC_SESSION: `gemini-agents-${process.pid}`,
+    HC_SOCKET: join(runtime, 'hc.sock'),
+    HC_GEMINI_CWD: runtime,
+    HC_GEMINI_HC: hcBin,
+  };
+  await mkdir(isolatedEnv.XDG_RUNTIME_DIR, { mode: 0o700 });
+  const hc = async (...args) => (await run(hcBin, args, { env: isolatedEnv, timeout: 12_000 })).stdout;
+
+  for (const agent of ['codex', 'claude', 'pi', 'aider']) {
+    await writeFile(join(binDir, agent), `#!/bin/sh\necho "BIN=${agent} ARGS=$*"\nsleep 30\n`, { mode: 0o700 });
+  }
+
+  const client = new Client({ name: 'agent-cli-check', version: '0.1.0' });
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: [entryPoint],
+    cwd: project,
+    env: isolatedEnv,
+    stderr: 'inherit',
+  });
+  const call = (name, args = {}) => client.callTool({ name, arguments: args });
+  const ok = async (name, args = {}) => {
+    const result = await call(name, args);
+    assert.equal(result.isError, undefined, JSON.stringify(result));
+    return result.structuredContent;
+  };
+  try {
+    await client.connect(transport);
+    const catalog = await ok('herdr_agents');
+    for (const agent of ['codex', 'claude', 'pi', 'aider']) {
+      assert(catalog.agents.some(a => a.name === agent && a.installed), JSON.stringify(catalog.agents));
+    }
+
+    const codex = await ok('herdr_agent', {
+      agent: 'codex', cwd: runtime, name: 'codex-job', args: ['--model', 'o3'], task: 'FIX_IT',
+    });
+    await ok('herdr_hc', { argv: ['wait', codex.address, '--output', 'BIN=codex', '--timeout', '5'] });
+    const codexScreen = (await ok('herdr_read', { terminal: codex.address })).text;
+    assert.match(codexScreen, /BIN=codex ARGS=--no-daemon --model o3 FIX_IT/);
+    await ok('herdr_close', { terminal: codex.address });
+    await ok('herdr_remove', { terminal: codex.address });
+
+    const piRun = await ok('herdr_agent', { agent: 'pi', cwd: runtime, name: 'pi-job', task: 'CHECK_PI' });
+    await ok('herdr_hc', { argv: ['wait', piRun.address, '--output', 'BIN=pi', '--timeout', '5'] });
+    assert.match((await ok('herdr_read', { terminal: piRun.address })).text, /BIN=pi ARGS=CHECK_PI/);
+    await ok('herdr_close', { terminal: piRun.address });
+    await ok('herdr_remove', { terminal: piRun.address });
+
+    // aider does not accept an initial interactive task on argv.
+    assert.equal((await call('herdr_agent', { agent: 'aider', cwd: runtime, task: 'NOPE' })).isError, true);
+  } finally {
+    await client.close();
+    await hc('server', 'stop');
+    if (process.platform === 'darwin') await run('/usr/bin/trash', [runtime]);
+    else await rm(runtime, { recursive: true, force: true });
+  }
+});
