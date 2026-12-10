@@ -1,5 +1,5 @@
 import { accessSync, constants } from 'node:fs';
-import { delimiter, isAbsolute, join, resolve } from 'node:path';
+import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 
 export const env = { ...process.env };
@@ -13,15 +13,20 @@ export const cwd = env.HC_GEMINI_CWD || home;
 const configRoot = env.XDG_CONFIG_HOME || join(home, '.config');
 export const configHome = join(configRoot, 'hc-gemini-mcp');
 export const appSocket = resolve(cwd, env.HERDR_APP_HOME || join(configRoot, 'herdr-app'), 'herdr-app.sock');
-const executableDirs = [
+const executableDirs = [...new Set([
   ...((env.PATH || '').split(delimiter).filter(isAbsolute)),
+  dirname(process.execPath),
   join(home, '.local', 'bin'),
+  join(home, '.pi', 'agent', 'bin'),
+  join(home, '.npm-global', 'bin'),
+  join(home, '.bun', 'bin'),
+  join(home, '.cargo', 'bin'),
   '/opt/homebrew/bin',
   '/usr/local/bin',
   '/usr/bin',
-];
+])];
 
-function findExecutable(name) {
+export function findExecutable(name) {
   for (const dir of executableDirs) {
     const path = join(dir, name);
     try {
