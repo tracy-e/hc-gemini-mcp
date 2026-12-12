@@ -19,6 +19,7 @@ const name = z.string().regex(/^[a-z0-9_-]{1,32}$/);
 const templateName = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/);
 const taskText = z.string().trim().min(1).max(32_000).regex(/^[^\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F]*$/);
 const agentStatuses = z.enum(['idle', 'working', 'done', 'blocked', 'error']);
+const agentArgs = z.array(z.string().max(8_000)).max(32);
 const managed = { gemini_mcp: 'managed' };
 
 function positionalArgs(bin, args, task) {
@@ -426,7 +427,7 @@ tool('herdr_agent', 'Start any installed coding agent (codex, claude, pi, openco
   cwd: folder.describe('Absolute path to the target project directory.'),
   name: name.optional(),
   task: taskText.optional(),
-  args: z.array(z.string().max(8_000)).max(32).optional()
+  args: agentArgs.optional()
     .describe('Optional extra CLI flags for direct agent launches (e.g. ["--model", "..."]).'),
   space: spaceId.optional(),
 }, 'write', async ({ agent, kind = 'auto', task, args = [], ...params }, opts) => {
@@ -490,7 +491,7 @@ tool('herdr_wait', 'Wait for a terminal to stop working, match statuses, or prin
   terminal: terminalRef, seconds: waitSeconds, statuses: waitStatuses, ...screenOptions,
   after_turn: turnNumber.optional().describe('Requires statuses. Match a newer turn except for blocked/error or exit.'),
   output: z.string().min(1).max(32_000).optional().describe('Literal text printed after waiting starts. Incompatible with statuses and after_turn.'),
-}, 'read', async ({ terminal, seconds = 10, statuses, after_turn, output, ...screen }, opts) => {
+}, 'read', async ({ terminal, seconds = defaultWait, statuses, after_turn, output, ...screen }, opts) => {
   if (after_turn !== undefined && !statuses) throw new Error('Use after_turn with statuses.');
   if (output && statuses) throw new Error('Use output without statuses or after_turn.');
   const result = statuses
@@ -503,7 +504,7 @@ tool('herdr_wait_any', 'Wait for any or all terminals to match a status or exit.
   terminals: z.array(terminalRef).min(1).max(20), seconds: waitSeconds, statuses: waitStatuses, ...screenOptions,
   mode: z.enum(['any', 'all']).optional(),
   after_turns: z.record(terminalRef, turnNumber).optional().describe('Address or name to exclusive turn threshold. Blocked and error bypass it.'),
-}, 'read', async ({ terminals, seconds = 10, statuses = ['idle', 'done', 'blocked', 'error'], mode, after_turns, ...screen }, opts) => {
+}, 'read', async ({ terminals, seconds = defaultWait, statuses = ['idle', 'done', 'blocked', 'error'], mode, after_turns, ...screen }, opts) => {
   const result = await waitForStatus({ terminals, seconds, statuses, mode, after_turns }, opts);
   if (result.reason !== 'all') return withScreen(result, screen, opts);
   return { ...result, terminals: await Promise.all(result.terminals.map(t => withScreen(t, screen, opts))) };
