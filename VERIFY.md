@@ -1,4 +1,4 @@
-# Verify a release
+# Verify 0.3.0
 
 Run these commands from the checkout on macOS with Node.js, `hc`, and Herdr App installed. Open Herdr App for the Gemini check.
 
@@ -13,7 +13,7 @@ HC_GEMINI_LAUNCHER_DIR="$PWD/.test/package" \
   .test/package/prefix/bin/hc-gemini-mcp --setup
 ```
 
-The integration test connects over MCP using a launcher with a minimal `PATH`, compares the manual to `hc --skill`, writes and reads a fixture file, and checks terminal operations in a separate Core. It also exercises the App control socket with the App CLI disabled after setup. The packed install should report the version in `package.json`.
+The integration test connects over MCP using a launcher with a minimal `PATH`, compares the manual to `hc --skill`, writes and reads a fixture file, and checks terminal operations in a separate Core. It also exercises the App control socket with the App CLI disabled after setup. The packed install and the MCP handshake should both report `0.3.0`. The tests also check config precedence, filtered terminal labels, and progress notifications at five and ten seconds for all three waiting tools.
 
 To verify the desktop connection, install the archive with `npm install -g ".test/package/$archive"` and run `hc-gemini-mcp --setup` with its default launcher location. Reconnect any existing Local MCP entry to refresh cached schemas, or add the printed launcher as a temporary **Local MCP** connection in Gemini. In a new chat, ask Gemini to call `herdr_skill` and check that the response matches `hc --skill`. Ask it to call `herdr_hc` with `["ls", "--help"]` and check for exit code `0` and the command help.
 

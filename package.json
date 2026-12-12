@@ -1,6 +1,6 @@
 {
   "name": "hc-gemini-mcp",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Connect Gemini for macOS to the Herdr Core and desktop app you already use.",
   "license": "MIT",
   "type": "module",

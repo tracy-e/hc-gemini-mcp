@@ -91,6 +91,7 @@ fi
     await chmod(appFixture, 0o600);
     await client.connect(transport);
     assert.equal(client.getServerVersion().name, 'herdr-local');
+    assert.equal(client.getServerVersion().version, '0.3.0');
     const { tools } = await client.listTools();
     assert(tools.some(t => t.name === 'herdr_skill'));
     assert(tools.some(t => t.name === 'herdr_hc'));
