@@ -28,7 +28,7 @@ function toolCalls(client) {
   return { call, ok };
 }
 
-test('Gemini-style stdio lifecycle, full terminal controls, and App command discovery', { timeout: 60_000 }, async () => {
+test('Gemini-style stdio lifecycle, full terminal controls, and App command discovery', { timeout: 90_000 }, async () => {
   const artifacts = join(project, '.test');
   await mkdir(artifacts, { recursive: true, mode: 0o700 });
   const runtime = await mkdtemp(join(artifacts, 'run-'));
@@ -227,12 +227,25 @@ fi
     assert.equal((await call('herdr_wait', { terminal: id, output: 'x', statuses: ['done'] })).isError, true);
     const sent = await ok('herdr_send', { terminal: id, text: 'LINE_ONE\r\nLINE_TWO' });
     assert.equal(sent.delivered, true);
-    const timeout = await ok('herdr_wait', { terminal: id, seconds: 1, include_screen: true });
-    assert.equal(timeout.reason, 'timeout');
-    assert.equal(timeout.screen, undefined);
-    const sendTimeout = await ok('herdr_send', { terminal: id, text: 'no-report', wait_seconds: 1, include_screen: true });
-    assert.equal(sendTimeout.wait.reason, 'timeout');
-    assert.equal(sendTimeout.screen, undefined);
+    // The SDK sets a distinct progressToken for each call with an onprogress callback.
+    async function waitWithProgress(name, args) {
+      const updates = [];
+      const result = await client.callTool({ name, arguments: { ...args, include_screen: true } }, undefined, {
+        timeout: 8_000, resetTimeoutOnProgress: true, maxTotalTimeout: 20_000,
+        onprogress: update => updates.push(update),
+      });
+      assert.equal(result.isError, undefined, JSON.stringify(result));
+      assert.deepEqual(updates.map(u => u.progress), [5, 10]);
+      assert(updates.every(u => u.total === 11 && u.message));
+      const receipt = result.structuredContent;
+      assert.equal((receipt.wait ?? receipt).reason, 'timeout');
+      assert.equal(receipt.screen, undefined);
+    }
+    await Promise.all([
+      waitWithProgress('herdr_wait', { terminal: id, seconds: 11 }),
+      waitWithProgress('herdr_wait_any', { terminals: [id], statuses: ['done'], seconds: 11 }),
+      waitWithProgress('herdr_send', { terminal: id, text: 'no-report', wait_seconds: 11 }),
+    ]);
     const readBack = (await ok('herdr_read', { terminal: id })).text;
     assert.match(readBack, /ack:.*LINE_ONE/);
     assert.match(readBack, /ack:.*LINE_TWO/);

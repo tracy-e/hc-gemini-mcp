@@ -21,4 +21,6 @@ In a new chat with your usual project folder, call `herdr_app_list` and compare 
 
 For status matching, pass a live terminal's address, its current agent state in `statuses`, and `seconds: 1` to `herdr_wait`. Check for `reason: "matched"` and `source: "snapshot"`. Repeat with `statuses: ["error"]` on a healthy agent that stays in its current state and check for `reason: "timeout"`. The integration test also changes an agent's state during the call and checks for `source: "event"`.
 
+For a long wait, use a test terminal that stays quiet for at least 25 seconds. Ask Gemini to run `herdr_wait` with `seconds: 25` and `statuses: ["done"]`. Check whether the call returns a normal timeout or the client imposes its own deadline. Progress requires a client-supplied token.
+
 Remove the temporary connection from Gemini and move the `.test/package` directory to Trash when you finish.

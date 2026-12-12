@@ -43,6 +43,8 @@ If Gemini reports denied access to the control socket, allow the Herdr App data 
 
 `herdr_wait` and `herdr_wait_any` default to 10 seconds. Both accept `seconds` from 1 to 300. `herdr_send` returns after delivery unless you set `wait_seconds` (also 1–300). A timeout leaves work running. The connector only reports results during an active call.
 
+When a client supplies an MCP progress token, these waits send `notifications/progress` every five seconds with elapsed seconds and the requested wait duration. Clients can use these updates to reset an inactivity timeout. A client with a fixed deadline can still time out earlier.
+
 - For a follow-up, use `herdr_send` with `{"terminal":"t7","text":"Run the tests","wait_seconds":60,"include_screen":true}`. To wait separately, copy the send receipt’s `turn` into `herdr_wait` as `after_turn` alongside `statuses`, for example `{"terminal":"t7","statuses":["done","blocked","error"],"after_turn":3}`.
 - For programs, `herdr_wait` with `{"terminal":"t7","output":"Server ready","seconds":60}` matches literal text printed **after** the wait starts. Blocked, error and exit can also end the wait. Use `herdr_read` for existing output. Omit `statuses` and `after_turn` with `output`.
 - For parallel work, `herdr_wait_any` defaults to the first match and watches idle, done, blocked and error. Set `mode` to `"all"` to retain each terminal’s first match or exit and return `reason: "all"` with a `terminals` list. A timeout returns progress, including reasons for completed entries.

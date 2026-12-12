@@ -315,18 +315,44 @@ server.registerResource('hc-manual', 'herdr://hc/skill', {
   contents: [{ uri: uri.href, mimeType: 'text/markdown', text: await manual({ signal }) }],
 }));
 
+const defaultWait = 10;
+
+function startProgress({ signal, _meta, sendNotification }, total) {
+  const progressToken = _meta?.progressToken;
+  if (progressToken === undefined || !total || signal.aborted) return;
+  let progress = 0;
+  const timer = setInterval(() => {
+    progress = Math.min(progress + 5, total);
+    sendNotification({
+      method: 'notifications/progress',
+      params: { progressToken, progress, total, message: 'Waiting for Herdr' },
+    }).catch(() => {}); // A notification failure must not interrupt the wait.
+    if (progress === total) clearInterval(timer);
+  }, 5_000);
+  const stop = () => clearInterval(timer);
+  signal.addEventListener('abort', stop, { once: true });
+  return () => {
+    stop();
+    signal.removeEventListener('abort', stop);
+  };
+}
+
 function tool(id, description, inputSchema, kind, handler) {
   server.registerTool(id, {
     description, inputSchema: z.object(inputSchema).strict(),
     annotations: { readOnlyHint: kind === 'read', destructiveHint: kind === 'destructive',
       idempotentHint: false, openWorldHint: kind !== 'read' },
-  }, async (args, { signal }) => {
+  }, async (args, extra) => {
+    const seconds = id === 'herdr_wait' || id === 'herdr_wait_any' ? args.seconds ?? defaultWait : args.wait_seconds;
+    const stop = startProgress(extra, seconds);
     try {
-      const result = await handler(args, { signal });
+      const result = await handler(args, { signal: extra.signal });
       const structuredContent = result && typeof result === 'object' && !Array.isArray(result) ? result : { result };
       return { content: [{ type: 'text', text: JSON.stringify(result) }], structuredContent };
     } catch (error) {
       return { isError: true, content: [{ type: 'text', text: clean(String(error.message)).slice(0, 2_000) }] };
+    } finally {
+      stop?.();
     }
   });
 }
