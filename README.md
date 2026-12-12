@@ -22,7 +22,7 @@ Setup writes the launcher to `~/.local/bin/hc-gemini-mcp-gemini`, inside a direc
 
 ### Gemini sandbox settings
 
-Keep your usual chat working directory. The window tools connect to Herdr App's local control socket while the App is running. The Core tools call `hc`. Herdr CLI calls use `HC_GEMINI_CWD` or your home folder by default, and `herdr_run` accepts a working directory for each launch.
+Keep your usual chat working directory. The window tools connect to Herdr App's local control socket while the App is running. The Core tools call `hc`. Herdr CLI calls use `HC_GEMINI_CWD` or your home folder by default, and Core validates each launch’s absolute `cwd`. Gemini can dispatch work to a project even when its MCP sandbox cannot inspect that directory.
 
 If Gemini reports denied access to the control socket, allow the Herdr App data folder in the Herdr MCP connection's **Sandbox settings**. Its default path is `~/.config/herdr-app`. Save the connection and retry `herdr_app_list` in a chat with your usual project folder.
 
@@ -33,16 +33,43 @@ If Gemini reports denied access to the control socket, allow the Herdr App data 
 | Read the full manual shipped with your installed `hc` | `herdr_skill` or the Markdown resource `herdr://hc/skill` |
 | Use any non-interactive `hc` arguments | `herdr_hc` accepts an argument array and optional text on stdin, and returns stdout, stderr, and the exit code |
 | Inspect and operate on terminals | `herdr_list`, `herdr_get`, `herdr_read`, `herdr_run`, `herdr_send`, `herdr_wait`, `herdr_wait_any`, `herdr_interrupt`, `herdr_close`, `herdr_remove` |
+| Read a report or send named keys | `herdr_file_read`, `herdr_keys` |
 | Discover and start coding agents | `herdr_agents`, `herdr_agent`, `herdr_templates`, `herdr_start` |
 | Inspect and change the desktop layout | `herdr_app_list`, `herdr_app_status`, `herdr_app_commands`, `herdr_app_do` |
 
-`herdr_hc` takes one argument per array entry and follows the installed CLI's syntax. For example, `{"argv":["ls","--all","--table"]}` lists all terminal records. Use `herdr_hc` for commands such as `file`, `exec`, `keys`, `keep`, `label`, and `machine`. Use the Herdr App window or `hc attach` in your own terminal for interactive sessions. A long-running program can stay in Herdr after its MCP call returns.
+`herdr_hc` takes one argument per array entry and follows the installed CLI's syntax. For example, `{"argv":["ls","--all","--table"]}` lists all terminal records. Use `herdr_hc` for commands such as `file write`, `exec`, `keep`, `label`, and `machine`. Use the Herdr App window or `hc attach` in your own terminal for interactive sessions. A long-running program can stay in Herdr after its MCP call returns.
 
-To wait for a particular agent state, pass its terminal address and the states to match to `herdr_wait`. For example, `{"terminal":"t7","statuses":["done","blocked","error"],"seconds":20}` returns as soon as the agent reports any of those states. When waiting after `herdr_send`, pass `after_turn` from `herdr_send` (or use `wait_seconds` on `herdr_send`) so an earlier turn's `done` state is not matched prematurely. Use `herdr_wait_any` to wait across multiple terminals in parallel. Calls end on a match, terminal exit, or timeout. This works while the tool call is active. The connector does not post background notifications to Gemini.
+### Wait for work and collect results
+
+`herdr_wait` and `herdr_wait_any` default to 10 seconds. Both accept `seconds` from 1 to 300. `herdr_send` returns after delivery unless you set `wait_seconds` (also 1–300). A timeout leaves work running. The connector only reports results during an active call.
+
+- For a follow-up, use `herdr_send` with `{"terminal":"t7","text":"Run the tests","wait_seconds":60,"include_screen":true}`. To wait separately, copy the send receipt’s `turn` into `herdr_wait` as `after_turn` alongside `statuses`, for example `{"terminal":"t7","statuses":["done","blocked","error"],"after_turn":3}`.
+- For programs, `herdr_wait` with `{"terminal":"t7","output":"Server ready","seconds":60}` matches literal text printed **after** the wait starts. Blocked, error and exit can also end the wait. Use `herdr_read` for existing output. Omit `statuses` and `after_turn` with `output`.
+- For parallel work, `herdr_wait_any` defaults to the first match and watches idle, done, blocked and error. Set `mode` to `"all"` to retain each terminal’s first match or exit and return `reason: "all"` with a `terminals` list. A timeout returns progress, including reasons for completed entries.
+
+```json
+{
+  "terminals": ["t7", "reviewer"],
+  "mode": "all",
+  "after_turns": { "t7": 3, "reviewer": 1 },
+  "statuses": ["done", "blocked", "error"],
+  "seconds": 120,
+  "include_screen": true,
+  "max_chars": 2000
+}
+```
+
+`herdr_wait` requires `statuses` when you supply `after_turn`. Turn thresholds require a strictly newer turn. Requested blocked and error states match immediately, including on the initial snapshot. In `after_turns`, address takes precedence over name.
+
+All three waiting tools accept `include_screen` (default false). After a non-timeout result, they read the current screen into `screen` or report `screen_error` if it is unavailable. In all mode, each entry gets a screen when the group completes. Like `herdr_read`, this trims trailing whitespace before taking the last `max_chars` characters (100–12,000, default 6,000).
+
+For longer reports, ask the agent to write a file and use the read-only `herdr_file_read` with `{"path":"/project/report.md","offset":1,"limit":100}`. The optional `on` selects a configured machine. The result includes `stdout`, `stderr` and `exit_code`. For an interactive prompt, inspect the screen and obtain user approval before sending `herdr_keys` with, for example, `{"terminal":"t7","keys":["down","enter"]}`.
 
 ## Shared data and permissions
 
-The server uses the installed `hc` and connects to the running Herdr App using the same account and default Herdr environment. It uses the existing Core and App data, so a terminal created in either client is visible from the other. Pass an App space ID from `herdr_app_list` as `space` to `herdr_run` if you want the new terminal to appear in that space.
+The server uses the installed `hc` and connects to the running Herdr App using the same account and default Herdr environment. It uses the existing Core and App data, so a terminal created in either client is visible from the other. Terminal summaries include `command` (foreground process or launch executable) and `space` (the `herdr.space` label).
+
+`herdr_agent`, `herdr_start` and `herdr_run` accept a `space` ID from `herdr_app_list` or `"active"` to resolve the current space through the running App at launch. Set `HC_GEMINI_DEFAULT_SPACE` to an ID or `active` before running `--setup` to save a default. Explicit `space` takes precedence. Pass `"space": "none"` to skip the default for one launch and start a background terminal without a `herdr.space` label. With neither setting, terminals start in the background.
 
 For a custom Herdr setup, run `hc-gemini-mcp --setup` from a shell with the same `HC_SOCKET` or `HC_SESSION`, XDG directories, and `HERDR_APP_HOME` as Herdr App. `HC_GEMINI_HC` and `HC_GEMINI_APP` can point to alternate absolute executable paths. `HC_GEMINI_CWD` sets the working directory for local CLI calls and defaults to your home directory.
 
@@ -51,6 +78,10 @@ The connector can run programs and access existing work with your account's perm
 ### Coding agents and templates
 
 `herdr_agents` lists all installed local coding agents (`codex`, `claude`, `pi`, `opencode`, `gemini`, `aider`, `goose`) together with all Herdr Core templates (`hc templates`). `herdr_agent` launches any of those coding agents or templates in a specified project directory (`cwd`), automatically passing `--no-daemon` for Codex and interactive task flags for each supported CLI.
+
+Discovery reflects executables visible to the MCP process, including pnpm, Volta, mise and asdf directories. When discovery fails, Core can still resolve the command through its PATH.
+
+`herdr_agent` defaults to `kind: "auto"`, which prefers a same-name template unless extra CLI `args` are supplied. Choose `"agent"` for the direct CLI or `"template"` for a template without extra flags. Check `launch_mode` (`"direct"` or `"template"`) and, for template tasks, `first_message.sent`. Direct Codex, Claude and Pi launches insert `--` before a task beginning with a dash unless the separator is already in `args`.
 
 `herdr_templates` and `herdr_start` work with all Herdr Core templates without requiring a `gemini-*` prefix or an allowlist file. If you still want per-template default working directories, put a JSON object in `~/.config/hc-gemini-mcp/allowed-templates.json` (or under `XDG_CONFIG_HOME`); passing `cwd` to `herdr_start` overrides that default.
 
