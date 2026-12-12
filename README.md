@@ -20,6 +20,17 @@ You can also download the `.tgz` asset from the [latest GitHub release](https://
 
 Setup writes the launcher to `~/.local/bin/hc-gemini-mcp-gemini`, inside a directory allowed by Gemini's default local MCP sandbox. It records the Node.js and Herdr executable paths and saves the installed Herdr App command list. Run `hc-gemini-mcp --setup` again after updating Herdr App or changing your Node.js installation or Herdr environment, then reconnect in Gemini. Other local MCP clients can run `hc-gemini-mcp` without arguments over stdio.
 
+### Upgrades and local installs
+
+After a release adds tools or changes parameter schemas, reconnect the server in Gemini's **Local MCP** settings. Restarting Gemini alone leaves cached tool definitions in place. If the old schema persists, remove the connection and add it again.
+
+For a local checkout, run these commands from the repository root. Installing a directory with `npm install -g <repository-path>` can create a symlink into `~/Documents`, where the Gemini sandbox may block access to the server entry point. Installing the archive gives the launcher an independent copy. Repeat after source changes.
+
+```sh
+npm install -g "./$(npm pack --silent)"
+hc-gemini-mcp --setup
+```
+
 ### Gemini sandbox settings
 
 Keep your usual chat working directory. The window tools connect to Herdr App's local control socket while the App is running. The Core tools call `hc`. Herdr CLI calls use `HC_GEMINI_CWD` or your home folder by default, and Core validates each launch’s absolute `cwd`. Gemini can dispatch work to a project even when its MCP sandbox cannot inspect that directory.
