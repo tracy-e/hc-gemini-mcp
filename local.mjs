@@ -19,6 +19,10 @@ const executableDirs = [...new Set([
   join(home, '.local', 'bin'),
   join(home, '.pi', 'agent', 'bin'),
   join(home, '.npm-global', 'bin'),
+  join(home, 'Library', 'pnpm'),
+  join(home, '.volta', 'bin'),
+  join(home, '.local', 'share', 'mise', 'shims'),
+  join(home, '.asdf', 'shims'),
   join(home, '.bun', 'bin'),
   join(home, '.cargo', 'bin'),
   '/opt/homebrew/bin',
@@ -41,7 +45,7 @@ export function findExecutable(name) {
 export const hc = env.HC_GEMINI_HC || findExecutable('hc');
 export const app = env.HC_GEMINI_APP || findExecutable('herdr-app');
 export const selectedEnvironment = [
-  'HC_SOCKET', 'HC_SESSION', 'HERDR_APP_HOME', 'HC_GEMINI_CONFIG', 'HC_GEMINI_CWD',
+  'HC_SOCKET', 'HC_SESSION', 'HERDR_APP_HOME', 'HC_GEMINI_CONFIG', 'HC_GEMINI_CWD', 'HC_GEMINI_DEFAULT_SPACE',
   'XDG_CONFIG_HOME', 'XDG_STATE_HOME', 'XDG_RUNTIME_DIR', 'XDG_DATA_HOME', 'XDG_CACHE_HOME',
 ];
 
