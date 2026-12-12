@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { createServer as createRegistry } from 'node:http';
 import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -8,6 +9,7 @@ import { test } from 'node:test';
 import { promisify } from 'node:util';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import manifest from '../package.json' with { type: 'json' };
 
 const run = promisify(execFile);
 const project = fileURLToPath(new URL('..', import.meta.url));
@@ -27,6 +29,87 @@ function toolCalls(client) {
   };
   return { call, ok };
 }
+
+test('explicit npm checks over MCP and CLI', { timeout: 20_000 }, async t => {
+  const newer = '10.0.0';
+  let version = newer;
+  let requests = 0;
+  const registry = createRegistry((req, res) => {
+    requests++;
+    if (version === 'http500') return res.writeHead(500).end();
+    if (version === 'offline') return req.socket.destroy();
+    if (version === 'stall') return;
+    res.end(JSON.stringify({ version }));
+  });
+  await new Promise((resolve, reject) => {
+    registry.once('error', reject);
+    registry.listen(0, '127.0.0.1', resolve);
+  });
+  t.after(() => {
+    registry.close();
+    registry.closeAllConnections();
+  });
+  const env = {
+    PATH: process.env.PATH,
+    HC_GEMINI_UPDATE_URL: `http://127.0.0.1:${registry.address().port}/latest`,
+  };
+  const client = new Client({ name: 'update-test', version: '1.0.0' });
+  t.after(() => client.close());
+  await client.connect(new StdioClientTransport({ command: process.execPath, args: [entryPoint], env }));
+  const { tools } = await client.listTools();
+  const tool = tools.find(tool => tool.name === 'herdr_check_update');
+  assert.equal(tool.annotations.readOnlyHint, true);
+  assert.deepEqual(tool.inputSchema.properties, {});
+  const { ok } = toolCalls(client);
+  await ok('herdr_hc', { argv: ['--version'] });
+  const cli = async arg => run(process.execPath, [entryPoint, arg], { env });
+  assert.match((await cli('--help')).stdout, /--check-update/);
+  assert.equal(requests, 0);
+
+  const check = () => ok('herdr_check_update');
+  const update = await check();
+  assert.equal(requests, 1);
+  assert.equal(update.current, manifest.version);
+  assert.equal(update.latest, newer);
+  assert.equal(update.update_available, true);
+  assert.equal(update.check_error, undefined);
+  assert.equal(update.hc_version, (await run('hc', ['--version'])).stdout.trim());
+  assert.equal(update.upgrade_command, 'npm install -g hc-gemini-mcp@latest && hc-gemini-mcp --setup');
+  assert.match(update.reconnect_note, /Gemini Local MCP/);
+  const { stdout } = await cli('--check-update');
+  assert(stdout.includes(`Current: ${manifest.version}`));
+  assert(stdout.includes(`Latest: ${newer}`));
+  assert(stdout.includes(update.upgrade_command));
+
+  for (version of [manifest.version, `${manifest.version}+build.1`, `${manifest.version}-rc.1`, '0.0.1']) {
+    const result = await check();
+    assert.equal(result.latest, version);
+    assert.equal(result.update_available, false);
+  }
+  version = manifest.version;
+  const current = await cli('--check-update');
+  assert.match(current.stdout, /No update available/);
+  assert.doesNotMatch(current.stdout, /Upgrade:/);
+  assert(!current.stdout.includes(update.reconnect_note));
+
+  version = 'http500';
+  await assert.rejects(cli('--check-update'), error => {
+    assert.equal(error.code, 1);
+    assert.match(error.stderr, /HTTP 500/);
+    assert(error.stdout.includes(`Upgrade: ${update.upgrade_command}`));
+    assert(error.stdout.includes(update.reconnect_note));
+    return true;
+  });
+  for (version of ['01.2.3', 'http500', 'offline', 'stall']) {
+    const result = await check();
+    assert.equal(result.latest, null);
+    assert.equal(result.update_available, false);
+    assert(result.check_error);
+    assert.equal(result.upgrade_command, update.upgrade_command);
+    if (version === 'http500') assert.match(result.check_error, /HTTP 500/);
+    if (version === 'stall') assert.match(result.check_error, /timed out/);
+  }
+});
 
 test('Gemini-style stdio lifecycle, full terminal controls, and App command discovery', { timeout: 90_000 }, async () => {
   const artifacts = join(project, '.test');
@@ -91,7 +174,7 @@ fi
     await chmod(appFixture, 0o600);
     await client.connect(transport);
     assert.equal(client.getServerVersion().name, 'herdr-local');
-    assert.equal(client.getServerVersion().version, '0.3.0');
+    assert.equal(client.getServerVersion().version, manifest.version);
     const { tools } = await client.listTools();
     assert(tools.some(t => t.name === 'herdr_skill'));
     assert(tools.some(t => t.name === 'herdr_hc'));

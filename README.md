@@ -22,6 +22,14 @@ Setup writes the launcher to `~/.local/bin/hc-gemini-mcp-gemini`, inside a direc
 
 ### Upgrades and local installs
 
+Run `hc-gemini-mcp --check-update` or call `herdr_check_update` with `{}` to compare the installed connector with npm’s latest release. Only explicit checks contact the registry. If the request fails or exceeds five seconds, the tool returns `latest: null` and `check_error` along with upgrade instructions. For local testing, set `HC_GEMINI_UPDATE_URL` to a mock endpoint that returns `{"version":"1.2.3"}`.
+
+Run this command to upgrade the connector.
+
+```sh
+npm install -g hc-gemini-mcp@latest && hc-gemini-mcp --setup
+```
+
 After a release adds tools or changes parameter schemas, reconnect the server in Gemini's **Local MCP** settings. Restarting Gemini alone leaves cached tool definitions in place. If the old schema persists, remove the connection and add it again.
 
 For a local checkout, run these commands from the repository root. Installing a directory with `npm install -g <repository-path>` can create a symlink into `~/Documents`, where the Gemini sandbox may block access to the server entry point. Installing the archive gives the launcher an independent copy. Repeat after source changes.
@@ -41,6 +49,7 @@ If Gemini reports denied access to the control socket, allow the Herdr App data 
 
 | Task | Tools |
 | --- | --- |
+| Check npm for connector updates and see the installed `hc` version | `herdr_check_update` |
 | Read the full manual shipped with your installed `hc` | `herdr_skill` or the Markdown resource `herdr://hc/skill` |
 | Use any non-interactive `hc` arguments | `herdr_hc` accepts an argument array and optional text on stdin, and returns stdout, stderr, and the exit code |
 | Inspect and operate on terminals | `herdr_list`, `herdr_get`, `herdr_read`, `herdr_run`, `herdr_send`, `herdr_wait`, `herdr_wait_any`, `herdr_interrupt`, `herdr_close`, `herdr_remove` |
@@ -54,10 +63,12 @@ If Gemini reports denied access to the control socket, allow the Herdr App data 
 
 `herdr_wait` and `herdr_wait_any` default to 10 seconds. Both accept `seconds` from 1 to 300. `herdr_send` returns after delivery unless you set `wait_seconds` (also 1–300). A timeout leaves work running. The connector only reports results during an active call.
 
-When a client supplies an MCP progress token, these waits send `notifications/progress` every five seconds with elapsed seconds and the requested wait duration. Clients can use these updates to reset an inactivity timeout. A client with a fixed deadline can still time out earlier.
+When a client supplies an MCP progress token, these waits send `notifications/progress` every five seconds with elapsed seconds and the requested wait duration. Clients that reset their timeout on progress or allow long calls can wait up to 300 seconds.
 
-- For a follow-up, use `herdr_send` with `{"terminal":"t7","text":"Run the tests","wait_seconds":60,"include_screen":true}`. To wait separately, copy the send receipt’s `turn` into `herdr_wait` as `after_turn` alongside `statuses`, for example `{"terminal":"t7","statuses":["done","blocked","error"],"after_turn":3}`.
-- For programs, `herdr_wait` with `{"terminal":"t7","output":"Server ready","seconds":60}` matches literal text printed **after** the wait starts. Blocked, error and exit can also end the wait. Use `herdr_read` for existing output. Omit `statuses` and `after_turn` with `output`.
+In tests, **Gemini for macOS** enforced a hard timeout of about 25 seconds. `notifications/progress` currently does not extend it. In Gemini, wait **15–20 seconds per call**. After a `timeout`, continue with `herdr_wait` or `herdr_wait_any` without resending the input.
+
+- For a follow-up, use `herdr_send` with `{"terminal":"t7","text":"Run the tests","wait_seconds":20,"include_screen":true}`. To wait separately, copy the send receipt’s `turn` into `herdr_wait` as `after_turn` alongside `statuses`, for example `{"terminal":"t7","statuses":["done","blocked","error"],"after_turn":3}`.
+- For programs, `herdr_wait` with `{"terminal":"t7","output":"Server ready","seconds":20}` matches literal text printed **after** the wait starts. Blocked, error and exit can also end the wait. Use `herdr_read` for existing output. Omit `statuses` and `after_turn` with `output`.
 - For parallel work, `herdr_wait_any` defaults to the first match and watches idle, done, blocked and error. Set `mode` to `"all"` to retain each terminal’s first match or exit and return `reason: "all"` with a `terminals` list. A timeout returns progress, including reasons for completed entries.
 
 ```json
@@ -66,7 +77,7 @@ When a client supplies an MCP progress token, these waits send `notifications/pr
   "mode": "all",
   "after_turns": { "t7": 3, "reviewer": 1 },
   "statuses": ["done", "blocked", "error"],
-  "seconds": 120,
+  "seconds": 20,
   "include_screen": true,
   "max_chars": 2000
 }

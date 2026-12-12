@@ -4,3 +4,4 @@ node_modules/
 allowed-templates.json
 /launch
 .serena/
+*.tgz

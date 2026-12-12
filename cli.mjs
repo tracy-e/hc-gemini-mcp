@@ -6,14 +6,32 @@ import { isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { captureAppCommands } from './app.mjs';
 import { app, env, requireCore, selectedEnvironment } from './local.mjs';
+import { checkUpdate } from './update.mjs';
 import manifest from './package.json' with { type: 'json' };
 
-const usage = `Usage: hc-gemini-mcp [--setup | --help | --version]
+const usage = `Usage: hc-gemini-mcp [--setup | --check-update | --help | --version]
 
 With no arguments, serve MCP over standard input and output.
---setup    Write a launcher for Gemini on macOS and print its absolute path.
---help     Show this help.
---version  Show the installed package version.`;
+--setup         Write a launcher for Gemini on macOS and print its absolute path.
+--check-update  Check npm for a newer version and print upgrade instructions.
+--help          Show this help.
+--version       Show the installed package version.`;
+
+async function printUpdate() {
+  const result = await checkUpdate();
+  console.log(`Current: ${result.current}`);
+  console.log(`Latest: ${result.latest ?? 'unknown'}`);
+  if (result.check_error) {
+    console.error(`Update check failed: ${result.check_error}`);
+    process.exitCode = 1;
+  } else {
+    console.log(result.update_available ? 'Update available.' : 'No update available.');
+  }
+  if (result.update_available || result.check_error) {
+    console.log(`Upgrade: ${result.upgrade_command}`);
+    console.log(result.reconnect_note);
+  }
+}
 
 function quote(value) {
   return `'${value.replaceAll("'", "'\\''")}'`;
@@ -63,6 +81,7 @@ try {
   const args = process.argv.slice(2);
   if (args.length === 0) await import('./server.mjs');
   else if (args.length === 1 && args[0] === '--setup') await setup();
+  else if (args.length === 1 && args[0] === '--check-update') await printUpdate();
   else if (args.length === 1 && args[0] === '--help') console.log(usage);
   else if (args.length === 1 && args[0] === '--version') console.log(manifest.version);
   else {
