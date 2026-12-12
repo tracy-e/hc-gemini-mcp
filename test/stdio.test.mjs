@@ -121,9 +121,15 @@ fi
     assert.deepEqual(await ok('herdr_templates'), { templates: [] });
     assert.equal((await call('herdr_start', { name: 'notallowed', template: 'gemini-test', task: 'try' })).isError, true);
 
-    const unmanaged = JSON.parse(await hc('run', '--bg', '--name', 'unmanaged', '--label', 'project=example', '--', '/bin/echo', 'local-read-check'));
+    // Keep the PTY open until Core has processed the output, even on fast CI runners.
+    const probe = 'printf "local-read-check\\n\\033]7501;state=done:app=probe\\007"; read -r line';
+    const unmanaged = JSON.parse(await hc('run', '--bg', '--name', 'unmanaged', '--label', 'project=example', '--', '/bin/sh', '-c', probe));
     const terminal = unmanaged.address;
-    await hc('wait', terminal);
+    const ready = await ok('herdr_wait', { terminal, statuses: ['done'], seconds: 5, include_screen: true, max_chars: 100 });
+    assert.equal(ready.reason, 'matched');
+    assert.equal(ready.screen.text, 'local-read-check');
+    await hc('keys', terminal, 'enter');
+    await hc('wait', terminal, '--timeout', '5');
     const invalidWait = await call('herdr_wait', { terminal, after_turn: 0 });
     assert.equal(invalidWait.isError, true);
     assert.equal(invalidWait.content[0].text, 'Use after_turn with statuses.');
@@ -144,7 +150,7 @@ fi
     assert.equal((await ok('herdr_file_read', { path: '--help' })).stdout, 'literal');
     assert.equal((await ok('herdr_read', { terminal, max_chars: 100 })).text, 'local-read-check');
     const record = await ok('herdr_get', { terminal });
-    assert.equal(record.command, '/bin/echo');
+    assert.equal(record.command, '/bin/sh');
     assert.equal(record.space, null);
     assert.deepEqual(record.labels, { project: 'example' });
     assert.equal(record.title, JSON.parse(raw.stdout).title);
