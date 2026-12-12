@@ -13,6 +13,21 @@ const run = promisify(execFile);
 const project = fileURLToPath(new URL('..', import.meta.url));
 const entryPoint = join(project, 'cli.mjs');
 
+async function cleanup(runtime) {
+  if (process.platform === 'darwin') await run('/usr/bin/trash', [runtime]);
+  else await rm(runtime, { recursive: true, force: true });
+}
+
+function toolCalls(client) {
+  const call = (name, args = {}) => client.callTool({ name, arguments: args });
+  const ok = async (name, args = {}) => {
+    const result = await call(name, args);
+    assert.equal(result.isError, undefined, JSON.stringify(result));
+    return result.structuredContent;
+  };
+  return { call, ok };
+}
+
 test('Gemini-style stdio lifecycle, full terminal controls, and App command discovery', { timeout: 60_000 }, async () => {
   const artifacts = join(project, '.test');
   await mkdir(artifacts, { recursive: true, mode: 0o700 });
@@ -29,13 +44,14 @@ else
 fi
 `, { mode: 0o700 });
   const isolatedEnv = {
-    HOME: process.env.HOME,
+    HOME: runtime,
     PATH: process.env.PATH,
     XDG_CONFIG_HOME: join(runtime, 'c'),
     XDG_STATE_HOME: join(runtime, 's'),
     XDG_RUNTIME_DIR: join(runtime, 'r'),
     HERDR_APP_HOME: join(runtime, 'app'),
-    HC_SESSION: 'gemini',
+    HC_SESSION: `gemini-${process.pid}`,
+    HC_GEMINI_DEFAULT_SPACE: 'active',
     HC_SOCKET: join(runtime, 'hc.sock'),
     HC_GEMINI_CWD: runtime,
     HC_GEMINI_CONFIG: config,
@@ -54,23 +70,18 @@ fi
       if (!line.includes('\n')) return;
       const request = JSON.parse(line);
       requests.push(request);
-      const reply = ({ ls: { spaces: [] }, status: { layout: 'ready' }, do: { terminal: 't9' } })[Object.keys(request)[0]];
+      const reply = ({ ls: { spaces: [] }, status: { layout: 'ready', space: 'sp-test' }, do: { terminal: 't9' } })[Object.keys(request)[0]];
       socket.end(`${JSON.stringify(reply)}\n`);
     });
   });
   const client = new Client({ name: 'local-stdio-check', version: '0.1.0' });
   const transport = new StdioClientTransport({ command: launch, cwd: project, env: {
-    HOME: process.env.HOME,
+    HOME: runtime,
     PATH: '/usr/bin:/bin',
     HC_TERMINAL_ID: 't9999',
     HC_TERMINAL_SOCKET: join(runtime, 'wrong.sock'),
   }, stderr: 'inherit' });
-  const call = (name, args = {}) => client.callTool({ name, arguments: args });
-  const ok = async (name, args = {}) => {
-    const result = await call(name, args);
-    assert.equal(result.isError, undefined, JSON.stringify(result));
-    return result.structuredContent;
-  };
+  const { call, ok } = toolCalls(client);
   try {
     await mkdir(isolatedEnv.HERDR_APP_HOME);
     await new Promise((resolve, reject) => {
@@ -83,6 +94,12 @@ fi
     const { tools } = await client.listTools();
     assert(tools.some(t => t.name === 'herdr_skill'));
     assert(tools.some(t => t.name === 'herdr_hc'));
+    assert.equal(tools.find(t => t.name === 'herdr_file_read').annotations.readOnlyHint, true);
+    assert.equal(tools.find(t => t.name === 'herdr_keys').annotations.destructiveHint, true);
+    for (const tool of tools.filter(t => ['herdr_wait', 'herdr_wait_any', 'herdr_send'].includes(t.name))) {
+      const props = tool.inputSchema.properties;
+      assert.equal((props.seconds ?? props.wait_seconds).maximum, 300);
+    }
     const skill = await hc('--skill');
     assert.equal((await call('herdr_skill')).content[0].text, skill);
     const manualUri = 'herdr://hc/skill';
@@ -90,7 +107,7 @@ fi
     assert.equal((await client.readResource({ uri: manualUri })).contents[0].text, skill);
     assert((await ok('herdr_app_commands', { prefix: 'tab.' })).commands.some(c => c.name === 'tab.new'));
     assert.deepEqual(await ok('herdr_app_list'), { spaces: [] });
-    assert.deepEqual(await ok('herdr_app_status'), { layout: 'ready' });
+    assert.deepEqual(await ok('herdr_app_status'), { layout: 'ready', space: 'sp-test' });
     assert.deepEqual(await ok('herdr_app_do', {
       command: 'tab.new', args_json: '{"name":"probe"}',
     }), { result: { terminal: 't9' } });
@@ -106,6 +123,9 @@ fi
     const unmanaged = JSON.parse(await hc('run', '--bg', '--name', 'unmanaged', '--', '/bin/echo', 'local-read-check'));
     const terminal = unmanaged.address;
     await hc('wait', terminal);
+    const invalidWait = await call('herdr_wait', { terminal, after_turn: 0 });
+    assert.equal(invalidWait.isError, true);
+    assert.equal(invalidWait.content[0].text, 'Use after_turn with statuses.');
     assert.deepEqual(await ok('herdr_wait', { terminal, statuses: ['done'] }), {
       terminal, reason: 'finished', status: null,
     });
@@ -118,7 +138,12 @@ fi
     const input = 'spaces, quotes: \'"\n你好\n';
     assert.equal((await ok('herdr_hc', { argv: ['file', 'write', file], stdin: input })).exit_code, 0);
     assert.equal((await ok('herdr_hc', { argv: ['file', 'read', file] })).stdout, input);
-    assert.match((await ok('herdr_read', { terminal })).text, /local-read-check/);
+    assert.equal((await ok('herdr_file_read', { path: file, offset: 2, limit: 1 })).stdout, '你好\n');
+    await writeFile(join(runtime, '--help'), 'literal');
+    assert.equal((await ok('herdr_file_read', { path: '--help' })).stdout, 'literal');
+    assert.equal((await ok('herdr_read', { terminal, max_chars: 100 })).text, 'local-read-check');
+    assert.equal((await ok('herdr_get', { terminal })).command, '/bin/echo');
+    assert.equal((await ok('herdr_get', { terminal })).space, null);
     assert((await ok('herdr_list', { include_finished: true })).terminals.some(t => t.address === terminal && !t.managed));
     assert.equal((await call('herdr_close', { terminal })).isError, true); // already finished
     await ok('herdr_remove', { terminal });
@@ -129,8 +154,15 @@ fi
     assert.equal((await ok('herdr_close', { terminal: 'external' })).state, 'finished');
     await ok('herdr_remove', { terminal: live.address });
     const startedByArgv = await ok('herdr_run', { argv: ['/bin/sleep', '30'], name: 'by-argv' });
+    assert.equal(startedByArgv.space, 'sp-test');
+    assert.match((await ok('herdr_get', { terminal: startedByArgv.address })).command, /sleep$/);
     await ok('herdr_close', { terminal: startedByArgv.address });
     await ok('herdr_remove', { terminal: startedByArgv.address });
+    const background = await ok('herdr_run', { argv: ['/bin/echo', 'background'], space: 'none' });
+    assert.equal(background.space, null);
+    await hc('wait', background.address);
+    assert.equal(Object.hasOwn(JSON.parse(await hc('get', background.address)).labels, 'herdr.space'), false);
+    await ok('herdr_remove', { terminal: background.address });
 
     await mkdir(join(config, 'templates'), { recursive: true });
     const fixture = join(runtime, 'fake-agent.mjs');
@@ -141,6 +173,8 @@ fi
       'const report = state => process.stdout.write(`\\x1b]7501;state=${state}:app=gemini-test\\x07`);',
       'input.on("line", line => {',
       '  console.log("ack: " + line);',
+      '  if (line === "report-error") report("error");',
+      '  if (line === "go") setTimeout(() => console.log("x".repeat(120) + "OUTPUT_READY   "), 300);',
       '  if (line === "report-status") {',
       '    report("working");',
       '    setTimeout(() => report("blocked"), 500);',
@@ -169,6 +203,8 @@ fi
     assert.equal((await call('herdr_agent', { agent: 'sh', cwd: runtime })).isError, true);
 
     const reviewer = await ok('herdr_agent', { agent: 'reviewer', cwd: runtime, name: 'rev-agent', task: 'REVIEW_THIS' });
+    assert.equal(reviewer.launch_mode, 'template');
+    assert.equal(reviewer.space, 'sp-test');
     assert.equal(reviewer.first_message.sent, true);
     assert.equal(reviewer.cwd, runtime);
     await ok('herdr_close', { terminal: reviewer.address });
@@ -180,10 +216,23 @@ fi
     assert.equal(started.first_message.sent, true, JSON.stringify(started));
     assert.equal(started.managed, true);
     assert.equal(started.cwd, runtime);
+    assert.equal(started.space, 'sp-test');
     const id = started.address;
+    await ok('herdr_keys', { terminal: 'dispatch', keys: ['g', 'o', 'enter'] });
+    const output = await ok('herdr_wait', { terminal: id, output: 'OUTPUT_READY', seconds: 5, include_screen: true, max_chars: 100 });
+    assert.equal(output.reason, 'output');
+    assert.equal(output.screen.text.length, 100);
+    assert.equal(output.screen.truncated, true);
+    assert.match(output.screen.text, /OUTPUT_READY$/);
+    assert.equal((await call('herdr_wait', { terminal: id, output: 'x', statuses: ['done'] })).isError, true);
     const sent = await ok('herdr_send', { terminal: id, text: 'LINE_ONE\r\nLINE_TWO' });
     assert.equal(sent.delivered, true);
-    assert.equal((await ok('herdr_wait', { terminal: id, seconds: 1 })).reason, 'timeout');
+    const timeout = await ok('herdr_wait', { terminal: id, seconds: 1, include_screen: true });
+    assert.equal(timeout.reason, 'timeout');
+    assert.equal(timeout.screen, undefined);
+    const sendTimeout = await ok('herdr_send', { terminal: id, text: 'no-report', wait_seconds: 1, include_screen: true });
+    assert.equal(sendTimeout.wait.reason, 'timeout');
+    assert.equal(sendTimeout.screen, undefined);
     const readBack = (await ok('herdr_read', { terminal: id })).text;
     assert.match(readBack, /ack:.*LINE_ONE/);
     assert.match(readBack, /ack:.*LINE_TWO/);
@@ -199,7 +248,19 @@ fi
       terminal: id, reason: 'timeout', status: 'blocked',
     });
 
-    // Clear blocked state with finish-turn, then verify after_turn prevents matching stale done.
+    const blocked = await ok('herdr_wait', { terminal: id, after_turn: 100, statuses: ['blocked'], seconds: 1, include_screen: true });
+    assert.equal(blocked.source, 'snapshot');
+    assert.match(blocked.screen.text, /report-status/);
+    await hc('send', '--force', id, 'report-error');
+    await ok('herdr_wait', { terminal: id, statuses: ['error'], seconds: 2 });
+    const error = await ok('herdr_wait', { terminal: id, statuses: ['error'], after_turn: 100, seconds: 1 });
+    assert.equal(error.source, 'snapshot');
+    assert.equal(error.status, 'error');
+    const multiError = await ok('herdr_wait_any', { terminals: [id], after_turns: { [id]: 100 }, seconds: 1 });
+    assert.equal(multiError.reason, 'matched');
+    assert.equal(multiError.status, 'error');
+
+    // Clear error state with finish-turn, then verify after_turn prevents matching stale done.
     await hc('send', '--force', id, 'finish-turn');
     const doneWait = await ok('herdr_wait', { terminal: id, statuses: ['done'], seconds: 5 });
     assert.equal(doneWait.status, 'done');
@@ -215,7 +276,9 @@ fi
     assert.equal(nextDone.turn, currentTurn + 1);
 
     // send with wait_seconds uses Core turn tracking directly.
-    const sendWait = await ok('herdr_send', { terminal: id, text: 'finish-turn', wait_seconds: 5 });
+    const sendWait = await ok('herdr_send', { terminal: id, text: 'finish-turn', wait_seconds: 300, include_screen: true, max_chars: 100 });
+    assert.match(sendWait.screen.text, /finish-turn/);
+    assert(sendWait.screen.text.length <= 100);
     assert.equal(sendWait.delivered, true);
     assert.equal(sendWait.wait.ended, true);
     assert.equal(sendWait.wait.status, 'done');
@@ -228,10 +291,12 @@ fi
     // Test cwd override on herdr_start, template launch via herdr_run, and herdr_wait_any.
     const altCwd = join(runtime, 'alt-project');
     await mkdir(altCwd, { recursive: true });
-    const blank = await ok('herdr_start', { template: 'gemini-test', name: 'no-task', cwd: altCwd });
+    const blank = await ok('herdr_start', { template: 'gemini-test', name: 'no-task', cwd: altCwd, space: 'override' });
+    assert.equal(blank.space, 'override');
     assert.equal(blank.first_message, null);
     assert.equal(blank.cwd, altCwd);
-    const second = await ok('herdr_run', { argv: ['gemini-test', 'SECOND_TASK'], name: 'second-agent', cwd: altCwd });
+    const second = await ok('herdr_run', { argv: ['gemini-test', 'SECOND_TASK'], name: 'second-agent', cwd: altCwd, space: 'active' });
+    assert.equal(second.space, 'sp-test');
     assert.equal(second.first_message.sent, true, JSON.stringify(second));
     assert.equal(second.cwd, altCwd);
     assert.equal((await ok('herdr_wait_any', { terminals: [blank.address, second.address], statuses: ['done'], seconds: 1 })).reason, 'timeout');
@@ -244,7 +309,29 @@ fi
     assert.equal(anyDone.status, 'done');
     assert.equal((await call('herdr_wait_any', { terminals: ['does-not-exist'], seconds: 1 })).isError, true);
 
+    const terminals = ['no-task', second.address];
+    const pending = await ok('herdr_wait_any', { terminals, mode: 'all', statuses: ['done'], seconds: 1, include_screen: true });
+    assert.equal(pending.reason, 'timeout');
+    assert.deepEqual(pending.terminals.map(t => t.reason), [undefined, 'matched']);
+    assert(!pending.terminals.some(t => t.screen));
+    const stale = await ok('herdr_wait_any', {
+      terminals: ['second-agent'], statuses: ['done'], seconds: 1, after_turns: { [second.address]: pending.terminals[1].turn },
+    });
+    assert.equal(stale.reason, 'timeout');
+    const after_turns = { [blank.address]: 100, 'second-agent': pending.terminals[1].turn };
+    await ok('herdr_send', { terminal: blank.address, text: 'report-status' });
+    const next = await ok('herdr_wait_any', { terminals, after_turns, seconds: 5, include_screen: true });
+    assert.equal(next.status, 'blocked', JSON.stringify({ pending, next, after_turns }));
+    assert.match(next.screen.text, /report-status/);
+    await ok('herdr_send', { terminal: second.address, text: 'delayed-turn' });
+    const all = await ok('herdr_wait_any', { terminals, mode: 'all', after_turns, seconds: 5, include_screen: true, max_chars: 100 });
+    assert.equal(all.reason, 'all');
+    assert.deepEqual(all.terminals.map(t => t.status), ['blocked', 'done']);
+    assert.equal(all.terminals[1].turn, pending.terminals[1].turn + 1);
+    assert(all.terminals.every(t => t.screen.text.length <= 100));
     assert.equal((await ok('herdr_close', { terminal: blank.address })).state, 'finished');
+    const finished = await ok('herdr_wait_any', { terminals: [blank.address, second.address], mode: 'all', seconds: 300 });
+    assert.deepEqual(finished.terminals.map(t => t.reason), ['finished', 'matched']);
     assert.equal((await ok('herdr_get', { terminal: blank.address })).state, 'finished');
     await ok('herdr_remove', { terminal: blank.address });
     await ok('herdr_close', { terminal: second.address });
@@ -254,12 +341,11 @@ fi
     if (window.listening) await new Promise(resolve => window.close(resolve));
     // These paths and the session belong to this test only. Never stop the user's core.
     await hc('server', 'stop');
-    if (process.platform === 'darwin') await run('/usr/bin/trash', [runtime]);
-    else await rm(runtime, { recursive: true, force: true });
+    await cleanup(runtime);
   }
 });
 
-test('herdr_agent launches direct coding agent CLIs with safe interactive flags', { timeout: 30_000 }, async () => {
+test('herdr_agent launches direct coding agent CLIs with safe interactive flags', { timeout: 60_000 }, async () => {
   const artifacts = join(project, '.test');
   await mkdir(artifacts, { recursive: true, mode: 0o700 });
   const runtime = await mkdtemp(join(artifacts, 'agents-'));
@@ -292,12 +378,7 @@ test('herdr_agent launches direct coding agent CLIs with safe interactive flags'
     env: isolatedEnv,
     stderr: 'inherit',
   });
-  const call = (name, args = {}) => client.callTool({ name, arguments: args });
-  const ok = async (name, args = {}) => {
-    const result = await call(name, args);
-    assert.equal(result.isError, undefined, JSON.stringify(result));
-    return result.structuredContent;
-  };
+  const { call, ok } = toolCalls(client);
   try {
     await client.connect(transport);
     const catalog = await ok('herdr_agents');
@@ -320,12 +401,95 @@ test('herdr_agent launches direct coding agent CLIs with safe interactive flags'
     await ok('herdr_close', { terminal: piRun.address });
     await ok('herdr_remove', { terminal: piRun.address });
 
+    const templates = join(isolatedEnv.XDG_CONFIG_HOME, 'herdr-core', 'templates');
+    await mkdir(templates, { recursive: true });
+    await writeFile(join(templates, 'codex.md'), '---\ncommand: /bin/sleep 30\nready: quiet\n---\n');
+    const target = { agent: 'codex', cwd: runtime };
+    for (const kind of ['auto', 'template']) {
+      const result = await ok('herdr_agent', { ...target, kind });
+      assert.equal(result.launch_mode, 'template');
+      assert.equal(result.template, 'codex');
+      await ok('herdr_close', { terminal: result.address });
+    }
+    assert.equal((await call('herdr_agent', { ...target, kind: 'template', args: ['--help'] })).isError, true);
+    assert.equal((await call('herdr_agent', { agent: 'pi', cwd: runtime, kind: 'template' })).isError, true);
+    for (const [agent, kind, args, expected] of [
+      ['codex', 'agent', [], ['--no-daemon', '--']],
+      ['codex', 'auto', ['--model', 'o3'], ['--no-daemon', '--model', 'o3', '--']],
+      ['claude', 'agent', ['--'], ['--']],
+      ['pi', 'agent', [], ['--']],
+    ]) {
+      const direct = await ok('herdr_agent', { agent, kind, cwd: runtime, args, task: '-task' });
+      assert.equal(direct.launch_mode, 'direct');
+      assert.equal(direct.template, null);
+      assert.deepEqual(JSON.parse(await hc('get', direct.address)).argv, [join(binDir, agent), ...expected, '-task']);
+      await ok('herdr_close', { terminal: direct.address });
+    }
+
     // aider does not accept an initial interactive task on argv.
     assert.equal((await call('herdr_agent', { agent: 'aider', cwd: runtime, task: 'NOPE' })).isError, true);
   } finally {
     await client.close();
     await hc('server', 'stop');
-    if (process.platform === 'darwin') await run('/usr/bin/trash', [runtime]);
-    else await rm(runtime, { recursive: true, force: true });
+    await cleanup(runtime);
+  }
+});
+
+test('sandbox discovery and dispatch defer inaccessible paths to Core', async () => {
+  const artifacts = join(project, '.test');
+  await mkdir(artifacts, { recursive: true, mode: 0o700 });
+  const runtime = await mkdtemp(join(artifacts, 'sandbox-'));
+  const client = new Client({ name: 'sandbox-check', version: '0.1.0' });
+  const hc = join(runtime, 'hc');
+  const preload = join(runtime, 'sandbox.mjs');
+  const cwd = join(runtime, 'only-visible-to-core');
+  const dirs = { codex: 'Library/pnpm', claude: '.volta/bin', pi: '.local/share/mise/shims', aider: '.asdf/shims' };
+  try {
+    for (const [agent, dir] of Object.entries(dirs)) {
+      await mkdir(join(runtime, dir), { recursive: true });
+      await writeFile(join(runtime, dir, agent), '', { mode: 0o700 });
+    }
+    // Hide host installations even when Node and agent binaries share a directory.
+    await writeFile(preload, `
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+const access = fs.accessSync;
+fs.accessSync = (path, mode) => {
+  if (!path.startsWith(process.env.HOME + '/')) throw Object.assign(new Error('Denied'), { code: 'EPERM' });
+  return access(path, mode);
+};
+syncBuiltinESMExports();
+`);
+    await writeFile(hc, `#!${process.execPath}
+if (process.argv[2] === 'file') console.log(JSON.stringify(process.argv.slice(2)));
+else process.stdin.once('data', data => {
+  const { method, params, id } = JSON.parse(data);
+  const result = method === 'templates.list' ? { templates: [{ name: 'review' }, { name: 'gemini' }] } : { ...params, address: 't1' };
+  console.log(JSON.stringify({ jsonrpc: '2.0', id, result }));
+});
+`, { mode: 0o700 });
+    await client.connect(new StdioClientTransport({
+      command: process.execPath, args: ['--import', preload, entryPoint],
+      env: { HOME: runtime, PATH: '/usr/bin:/bin', HC_GEMINI_HC: hc, HC_GEMINI_DEFAULT_SPACE: 'sp-default' },
+    }));
+    const { ok } = toolCalls(client);
+    const { agents } = await ok('herdr_agents');
+    for (const [agent, dir] of Object.entries(dirs)) {
+      assert.equal(agents.find(a => a.name === agent).path, join(runtime, dir, agent));
+    }
+    assert.equal(agents.find(a => a.name === 'goose').installed, false);
+    const direct = await ok('herdr_agent', { agent: 'goose', cwd });
+    assert.equal(direct.command, 'goose');
+    assert.equal(direct.cwd, cwd);
+    assert.equal(direct.space, 'sp-default');
+    const collision = await ok('herdr_agent', { agent: 'gemini', kind: 'agent', cwd });
+    assert.equal(collision.launch_mode, 'direct');
+    assert.equal(collision.command, '/usr/bin/env');
+    assert.equal((await ok('herdr_start', { name: 'review-job', template: 'review', cwd })).cwd, cwd);
+    const file = await ok('herdr_file_read', { path: 'result.txt', on: 'worker' });
+    assert.deepEqual(JSON.parse(file.stdout), ['file', 'read', '--on', 'worker', '--', 'result.txt']);
+  } finally {
+    await client.close();
+    await cleanup(runtime);
   }
 });
