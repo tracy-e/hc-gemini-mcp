@@ -222,14 +222,15 @@ function clean(text) {
 }
 
 function summary(t) {
+  const { gemini_mcp, 'herdr.space': space, ...labels } = t.labels ?? {};
   return {
     address: t.address, name: t.name ?? null, template: t.template ?? null,
     command: t.foreground?.command ?? t.foreground?.name ?? t.foreground?.argv?.[0] ?? t.argv?.[0] ?? null,
-    space: t.labels?.['herdr.space'] ?? null,
+    title: t.title ?? null, space: space ?? null, labels,
     cwd: t.foreground?.cwd ?? t.cwd ?? null,
     state: t.state, status: t.status ?? null, turn: t.turn ?? 0,
     reported: Boolean(t.reported),
-    managed: t.labels?.gemini_mcp === managed.gemini_mcp,
+    managed: gemini_mcp === managed.gemini_mcp,
     exit_code: t.exit_code ?? null, reason: t.reason ?? null,
     first_message: t.first_message ?? null,
   };

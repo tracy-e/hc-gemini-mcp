@@ -120,7 +120,7 @@ fi
     assert.deepEqual(await ok('herdr_templates'), { templates: [] });
     assert.equal((await call('herdr_start', { name: 'notallowed', template: 'gemini-test', task: 'try' })).isError, true);
 
-    const unmanaged = JSON.parse(await hc('run', '--bg', '--name', 'unmanaged', '--', '/bin/echo', 'local-read-check'));
+    const unmanaged = JSON.parse(await hc('run', '--bg', '--name', 'unmanaged', '--label', 'project=example', '--', '/bin/echo', 'local-read-check'));
     const terminal = unmanaged.address;
     await hc('wait', terminal);
     const invalidWait = await call('herdr_wait', { terminal, after_turn: 0 });
@@ -142,9 +142,15 @@ fi
     await writeFile(join(runtime, '--help'), 'literal');
     assert.equal((await ok('herdr_file_read', { path: '--help' })).stdout, 'literal');
     assert.equal((await ok('herdr_read', { terminal, max_chars: 100 })).text, 'local-read-check');
-    assert.equal((await ok('herdr_get', { terminal })).command, '/bin/echo');
-    assert.equal((await ok('herdr_get', { terminal })).space, null);
-    assert((await ok('herdr_list', { include_finished: true })).terminals.some(t => t.address === terminal && !t.managed));
+    const record = await ok('herdr_get', { terminal });
+    assert.equal(record.command, '/bin/echo');
+    assert.equal(record.space, null);
+    assert.deepEqual(record.labels, { project: 'example' });
+    assert.equal(record.title, JSON.parse(raw.stdout).title);
+    const listed = (await ok('herdr_list', { include_finished: true })).terminals.find(t => t.address === terminal);
+    assert.equal(listed.managed, false);
+    assert.deepEqual(listed.labels, record.labels);
+    assert.equal(listed.title, record.title);
     assert.equal((await call('herdr_close', { terminal })).isError, true); // already finished
     await ok('herdr_remove', { terminal });
     assert.equal((await call('herdr_read', { terminal: 'other/t1' })).isError, true);
@@ -155,6 +161,7 @@ fi
     await ok('herdr_remove', { terminal: live.address });
     const startedByArgv = await ok('herdr_run', { argv: ['/bin/sleep', '30'], name: 'by-argv' });
     assert.equal(startedByArgv.space, 'sp-test');
+    assert.deepEqual(startedByArgv.labels, {});
     assert.match((await ok('herdr_get', { terminal: startedByArgv.address })).command, /sleep$/);
     await ok('herdr_close', { terminal: startedByArgv.address });
     await ok('herdr_remove', { terminal: startedByArgv.address });

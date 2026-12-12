@@ -69,7 +69,7 @@ For longer reports, ask the agent to write a file and use the read-only `herdr_f
 
 ## Shared data and permissions
 
-The server uses the installed `hc` and connects to the running Herdr App using the same account and default Herdr environment. It uses the existing Core and App data, so a terminal created in either client is visible from the other. Terminal summaries include `command` (foreground process or launch executable) and `space` (the `herdr.space` label).
+The server uses the installed `hc` and connects to the running Herdr App using the same account and default Herdr environment. It uses the existing Core and App data, so a terminal created in either client is visible from the other. Terminal summaries include `title`, `command` (foreground process or launch executable), and `labels`. The connector exposes `gemini_mcp` and `herdr.space` separately as `managed` and `space` and omits those keys from `labels`.
 
 `herdr_agent`, `herdr_start` and `herdr_run` accept a `space` ID from `herdr_app_list` or `"active"` to resolve the current space through the running App at launch. Set `HC_GEMINI_DEFAULT_SPACE` to an ID or `active` before running `--setup` to save a default. Explicit `space` takes precedence. Pass `"space": "none"` to skip the default for one launch and start a background terminal without a `herdr.space` label. With neither setting, terminals start in the background.
 
