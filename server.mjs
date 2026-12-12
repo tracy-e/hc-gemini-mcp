@@ -14,7 +14,7 @@ const config = env.HC_GEMINI_CONFIG || configHome;
 const terminalRef = z.string().regex(/^[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)?$/).max(80)
   .describe('An explicit terminal address (preferred), such as t7 or machine/t7, or an exact terminal name.');
 const folder = z.string().refine(isAbsolute, 'Use an absolute local path.');
-const spaceId = z.string().min(1).max(128).describe('Herdr App space ID, "active" for the current space, or "none" for a background terminal. Defaults to HC_GEMINI_DEFAULT_SPACE if set.');
+const spaceId = z.string().min(1).max(128).describe('Herdr App space ID, "active" for the current space, or "none" for a background terminal. Defaults to HC_GEMINI_DEFAULT_SPACE, then config.json default_space.');
 const name = z.string().regex(/^[a-z0-9_-]{1,32}$/);
 const templateName = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/);
 const taskText = z.string().trim().min(1).max(32_000).regex(/^[^\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F]*$/);
@@ -67,6 +67,24 @@ const codingAgents = {
     buildArgv: (bin, extraArgs) => [bin, 'session', ...extraArgs],
   },
 };
+
+const templateDirs = z.record(templateName, folder);
+const settingsSchema = z.object({
+  default_space: spaceId.optional(),
+  agents: z.record(z.string().refine(key => Object.hasOwn(codingAgents, key), 'Unknown coding agent.'),
+    z.object({ args: agentArgs.optional() }).strict()).optional(),
+  templates: templateDirs.optional(),
+}).strict();
+
+async function readSettings(file, schema) {
+  try {
+    const text = await readFile(join(config, file), 'utf8');
+    return schema.parse(JSON.parse(text));
+  } catch (error) {
+    if (error.code === 'ENOENT') return {};
+    throw new Error(`${file}: ${error.message}`);
+  }
+}
 
 // One plain-mode connection per call using the same environment as the CLI.
 // An observer can keep the connection open after the reply to read notifications.
@@ -249,16 +267,10 @@ async function availableTemplates(opts) {
 }
 
 async function enabledTemplates(opts) {
-  let allow = {};
-  const path = join(config, 'allowed-templates.json');
-  try {
-    const text = await readFile(path, 'utf8');
-    allow = z.record(templateName, z.string().refine(isAbsolute)).parse(JSON.parse(text));
-  } catch (error) {
-    if (error.code !== 'ENOENT') throw error;
-  }
+  const legacy = await readSettings('allowed-templates.json', templateDirs);
+  const dirs = { ...legacy, ...opts.settings.templates };
   return (await availableTemplates(opts)).map(t => ({
-    name: t.name, description: t.description, cwd: allow[t.name] ?? cwd,
+    name: t.name, description: t.description, cwd: Object.hasOwn(dirs, t.name) ? dirs[t.name] : cwd,
   }));
 }
 
@@ -358,6 +370,13 @@ function tool(id, description, inputSchema, kind, handler) {
   });
 }
 
+function configuredTool(id, description, inputSchema, kind, handler) {
+  tool(id, description, inputSchema, kind, async (args, opts) => {
+    const settings = await readSettings('config.json', settingsSchema);
+    return handler(args, { ...opts, settings });
+  });
+}
+
 server.registerTool('herdr_skill', {
   description: 'Read the complete installed hc --skill manual as Markdown, including commands for agents, terminals, files, other machines, and recovery.',
   inputSchema: z.object({}).strict(),
@@ -429,13 +448,14 @@ tool('herdr_keys', 'Send named keys in order, e.g. ["down", "enter"]. Obtain use
   return core('terminal.keys', { terminal: target, keys }, opts);
 });
 
-tool('herdr_agents', 'Discover installed local coding agents (Codex, Claude, Pi, OpenCode, Gemini CLI, Aider, Goose) and all available Herdr Core templates.', {},
+configuredTool('herdr_agents', 'Discover installed local coding agents (Codex, Claude, Pi, OpenCode, Gemini CLI, Aider, Goose) and all available Herdr Core templates.', {},
   'read', async (_, opts) => ({
     agents: installedAgents(),
     templates: await enabledTemplates(opts),
   }));
 
-async function launch({ space = env.HC_GEMINI_DEFAULT_SPACE, ...params }, opts) {
+async function launch({ space, ...params }, opts) {
+  space ??= env.HC_GEMINI_DEFAULT_SPACE || opts.settings.default_space;
   if (space === 'none') space = undefined;
   if (space === 'active') {
     space = (await appCall({ status: true }, ['status'], opts))?.space;
@@ -447,7 +467,7 @@ async function launch({ space = env.HC_GEMINI_DEFAULT_SPACE, ...params }, opts) 
   }, { ...opts, timeoutMs: 80_000 }));
 }
 
-tool('herdr_agent', 'Start any installed coding agent (codex, claude, pi, opencode, gemini, aider, goose) or Herdr template in a target project directory. Automatically applies --no-daemon for Codex and interactive flags per agent.', {
+configuredTool('herdr_agent', 'Start any installed coding agent (codex, claude, pi, opencode, gemini, aider, goose) or Herdr template in a target project directory. Automatically applies --no-daemon for Codex and interactive flags per agent.', {
   agent: templateName.describe('Coding agent name (e.g. codex, claude, pi) or Herdr template name from herdr_agents.'),
   kind: z.enum(['auto', 'agent', 'template']).optional()
     .describe('Auto prefers a same-name template unless args are supplied. Use agent for direct CLI launch.'),
@@ -472,16 +492,17 @@ tool('herdr_agent', 'Start any installed coding agent (codex, claude, pi, openco
   if (normalizedTask !== undefined && spec.supportsInitialTask === false) {
     throw new Error(`Coding agent '${agent}' does not accept an initial task on argv; omit task and use herdr_send after startup.`);
   }
-  const argv = spec.buildArgv(bin ?? spec.command, args, normalizedTask);
+  const defaults = opts.settings.agents?.[agent]?.args ?? [];
+  const argv = spec.buildArgv(bin ?? spec.command, [...defaults, ...args], normalizedTask);
   // Core expands bare template names before searching PATH.
   if (!bin && template) argv.unshift('/usr/bin/env');
   return { ...await launch({ ...params, argv }, opts), launch_mode: 'direct' };
 });
 
-tool('herdr_templates', 'List all available Herdr Core templates. Use herdr_start or herdr_agent to launch one.', {},
+configuredTool('herdr_templates', 'List all available Herdr Core templates. Use herdr_start or herdr_agent to launch one.', {},
   'read', async (_, opts) => ({ templates: await enabledTemplates(opts) }));
 
-tool('herdr_start', 'Start any Herdr Core template. Pass cwd to choose the project directory, and space to show a tab in Herdr App. Omit task to start without a task; after dispatch, check first_message.sent.', {
+configuredTool('herdr_start', 'Start any Herdr Core template. Pass cwd to choose the project directory, and space to show a tab in Herdr App. Omit task to start without a task; after dispatch, check first_message.sent.', {
   template: templateName, name, task: taskText.optional(), cwd: folder.optional(), space: spaceId.optional(),
 }, 'write', async ({ template, task, cwd, ...params }, opts) => {
   const spec = (await enabledTemplates(opts)).find(t => t.name === template);
@@ -490,7 +511,7 @@ tool('herdr_start', 'Start any Herdr Core template. Pass cwd to choose the proje
   return launch({ ...params, cwd: cwd ?? spec.cwd, argv }, opts);
 });
 
-tool('herdr_run', 'Start a program or Herdr template by argv on the shared Core. Pass the project folder as cwd and an App space ID to show a tab there; pass "none" for a background terminal. For Codex, pass --no-daemon.', {
+configuredTool('herdr_run', 'Start a program or Herdr template by argv on the shared Core. Pass the project folder as cwd and an App space ID to show a tab there; pass "none" for a background terminal. For Codex, pass --no-daemon.', {
   argv: z.array(z.string().max(32_000)).min(1).max(64), name: name.optional(),
   cwd: folder.optional(), space: spaceId.optional(),
 }, 'write', launch);

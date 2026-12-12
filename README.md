@@ -71,7 +71,7 @@ For longer reports, ask the agent to write a file and use the read-only `herdr_f
 
 The server uses the installed `hc` and connects to the running Herdr App using the same account and default Herdr environment. It uses the existing Core and App data, so a terminal created in either client is visible from the other. Terminal summaries include `title`, `command` (foreground process or launch executable), and `labels`. The connector exposes `gemini_mcp` and `herdr.space` separately as `managed` and `space` and omits those keys from `labels`.
 
-`herdr_agent`, `herdr_start` and `herdr_run` accept a `space` ID from `herdr_app_list` or `"active"` to resolve the current space through the running App at launch. Set `HC_GEMINI_DEFAULT_SPACE` to an ID or `active` before running `--setup` to save a default. Explicit `space` takes precedence. Pass `"space": "none"` to skip the default for one launch and start a background terminal without a `herdr.space` label. With neither setting, terminals start in the background.
+`herdr_agent`, `herdr_start` and `herdr_run` accept a `space` ID from `herdr_app_list` or `"active"` to resolve the current space through the running App at launch. Set `HC_GEMINI_DEFAULT_SPACE` to an ID or `active` before running `--setup` to save a default. The server checks explicit `space`, then `HC_GEMINI_DEFAULT_SPACE`, then `default_space` in `config.json`. Pass `"space": "none"` to skip the default for one launch and start a background terminal without a `herdr.space` label. Without a space or default, terminals start in the background.
 
 For a custom Herdr setup, run `hc-gemini-mcp --setup` from a shell with the same `HC_SOCKET` or `HC_SESSION`, XDG directories, and `HERDR_APP_HOME` as Herdr App. `HC_GEMINI_HC` and `HC_GEMINI_APP` can point to alternate absolute executable paths. `HC_GEMINI_CWD` sets the working directory for local CLI calls and defaults to your home directory.
 
@@ -85,13 +85,29 @@ Discovery reflects executables visible to the MCP process, including pnpm, Volta
 
 `herdr_agent` defaults to `kind: "auto"`, which prefers a same-name template unless extra CLI `args` are supplied. Choose `"agent"` for the direct CLI or `"template"` for a template without extra flags. Check `launch_mode` (`"direct"` or `"template"`) and, for template tasks, `first_message.sent`. Direct Codex, Claude and Pi launches insert `--` before a task beginning with a dash unless the separator is already in `args`.
 
-`herdr_templates` and `herdr_start` work with all Herdr Core templates without requiring a `gemini-*` prefix or an allowlist file. If you still want per-template default working directories, put a JSON object in `~/.config/hc-gemini-mcp/allowed-templates.json` (or under `XDG_CONFIG_HOME`); passing `cwd` to `herdr_start` overrides that default.
+`herdr_templates` and `herdr_start` work with all Herdr Core templates without requiring a `gemini-*` prefix or an allowlist file.
+
+### User configuration
+
+Optionally create `~/.config/hc-gemini-mcp/config.json`. If set, `XDG_CONFIG_HOME` replaces `~/.config`. The `HC_GEMINI_CONFIG` directory overrides the entire configuration directory for both JSON files. Discovery and launch tools read the settings on each call.
 
 ```json
 {
-  "gemini-review": "/absolute/path/to/project"
+  "default_space": "active",
+  "agents": {
+    "codex": { "args": ["--model", "o3"] },
+    "claude": { "args": ["--verbose"] }
+  },
+  "templates": {
+    "reviewer": "/absolute/path/to/project"
+  }
 }
 ```
+
+- All fields are optional. Unknown settings, unsupported agent names, and relative template paths cause a configuration error.
+- `default_space` accepts an App space ID, `"active"` or `"none"`.
+- `agents` accepts the built-in CLI names listed above. Direct launches prepend configured arguments to the caller's `args`. Each CLI decides how to handle repeated flags. Configured arguments alone never override a same-name template in auto mode.
+- `templates` sets default working directories for `herdr_start`. The legacy `allowed-templates.json` remains supported as a flat map of template names to absolute paths. For the same name, `config.json` wins. An explicit `cwd` overrides both files.
 
 ## Develop
 

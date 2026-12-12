@@ -217,8 +217,13 @@ fi
     await ok('herdr_close', { terminal: reviewer.address });
     await ok('herdr_remove', { terminal: reviewer.address });
 
-    await writeFile(join(config, 'allowed-templates.json'), JSON.stringify({ 'gemini-test': runtime }));
-    assert((await ok('herdr_templates')).templates.some(t => t.name === 'gemini-test'));
+    await writeFile(join(config, 'allowed-templates.json'), JSON.stringify({ 'gemini-test': config, reviewer: config }));
+    await writeFile(join(config, 'config.json'), JSON.stringify({
+      default_space: 'from-file', templates: { 'gemini-test': runtime },
+    }));
+    const { templates } = await ok('herdr_templates');
+    assert.equal(templates.find(t => t.name === 'gemini-test').cwd, runtime);
+    assert.equal(templates.find(t => t.name === 'reviewer').cwd, config);
     const started = await ok('herdr_start', { template: 'gemini-test', name: 'dispatch', task: 'FIRST_TASK' });
     assert.equal(started.first_message.sent, true, JSON.stringify(started));
     assert.equal(started.managed, true);
@@ -424,22 +429,30 @@ test('herdr_agent launches direct coding agent CLIs with safe interactive flags'
     const templates = join(isolatedEnv.XDG_CONFIG_HOME, 'herdr-core', 'templates');
     await mkdir(templates, { recursive: true });
     await writeFile(join(templates, 'codex.md'), '---\ncommand: /bin/sleep 30\nready: quiet\n---\n');
+    const settingsDir = join(isolatedEnv.XDG_CONFIG_HOME, 'hc-gemini-mcp');
+    await mkdir(settingsDir, { recursive: true });
+    const settings = join(settingsDir, 'config.json');
+    await writeFile(settings, JSON.stringify({
+      default_space: 'from-file', agents: { codex: { args: ['--model', 'default'] } },
+    }));
     const target = { agent: 'codex', cwd: runtime };
     for (const kind of ['auto', 'template']) {
       const result = await ok('herdr_agent', { ...target, kind });
       assert.equal(result.launch_mode, 'template');
       assert.equal(result.template, 'codex');
+      assert.equal(result.space, 'from-file');
       await ok('herdr_close', { terminal: result.address });
     }
     assert.equal((await call('herdr_agent', { ...target, kind: 'template', args: ['--help'] })).isError, true);
     assert.equal((await call('herdr_agent', { agent: 'pi', cwd: runtime, kind: 'template' })).isError, true);
     for (const [agent, kind, args, expected] of [
-      ['codex', 'agent', [], ['--no-daemon', '--']],
-      ['codex', 'auto', ['--model', 'o3'], ['--no-daemon', '--model', 'o3', '--']],
+      ['codex', 'agent', [], ['--no-daemon', '--model', 'default', '--']],
+      ['codex', 'auto', ['--model', 'o3'], ['--no-daemon', '--model', 'default', '--model', 'o3', '--']],
       ['claude', 'agent', ['--'], ['--']],
       ['pi', 'agent', [], ['--']],
     ]) {
-      const direct = await ok('herdr_agent', { agent, kind, cwd: runtime, args, task: '-task' });
+      const direct = await ok('herdr_agent', { agent, kind, cwd: runtime, args, task: '-task', space: 'none' });
+      assert.equal(direct.space, null);
       assert.equal(direct.launch_mode, 'direct');
       assert.equal(direct.template, null);
       assert.deepEqual(JSON.parse(await hc('get', direct.address)).argv, [join(binDir, agent), ...expected, '-task']);
@@ -448,6 +461,16 @@ test('herdr_agent launches direct coding agent CLIs with safe interactive flags'
 
     // aider does not accept an initial interactive task on argv.
     assert.equal((await call('herdr_agent', { agent: 'aider', cwd: runtime, task: 'NOPE' })).isError, true);
+
+    for (const invalid of [
+      { unknown: true }, { default_space: '' }, { templates: { codex: 'relative' } },
+      { agents: { unknown: {} } }, { agents: { pi: { extra: true } } }, { agents: { pi: { args: [1] } } },
+    ]) {
+      await writeFile(settings, JSON.stringify(invalid));
+      const rejected = await call('herdr_agents');
+      assert.equal(rejected.isError, true);
+      assert.match(rejected.content[0].text, /config\.json/);
+    }
   } finally {
     await client.close();
     await hc('server', 'stop');
